@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Lock, Delete, AlertCircle, ShieldAlert } from 'lucide-react';
+import { Lock, Delete, AlertCircle } from 'lucide-react';
 import { verifyPin } from '../utils/security';
 import logoImg from '../assets/logo-nobg.png';
 
@@ -9,12 +9,17 @@ interface LockScreenProps {
   onResetApp: () => void;
 }
 
-export const LockScreen: React.FC<LockScreenProps> = ({ pinHash, onUnlock, onResetApp }) => {
+export const LockScreen: React.FC<LockScreenProps> = ({
+  pinHash,
+  onUnlock,
+  onResetApp,
+}) => {
   const [pin, setPin] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isShaking, setIsShaking] = useState(false);
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -38,8 +43,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({ pinHash, onUnlock, onRes
   const handleDigitPress = (digit: string) => {
     if (cooldownSeconds > 0) return;
     if (pin.length < 8) {
-      const nextPin = pin + digit;
-      setPin(nextPin);
+      setPin((prev) => prev + digit);
       setErrorMsg(null);
     }
   };
@@ -60,26 +64,20 @@ export const LockScreen: React.FC<LockScreenProps> = ({ pinHash, onUnlock, onRes
       setErrorMsg(null);
       setFailedAttempts(0);
       onUnlock();
-    } else {
-      const newAttempts = failedAttempts + 1;
-      setFailedAttempts(newAttempts);
-      setIsShaking(true);
-      setTimeout(() => setIsShaking(false), 500);
-      setPin('');
-
-      if (newAttempts >= 5) {
-        setCooldownSeconds(30);
-        setErrorMsg('Terlalu banyak percobaan salah. Silakan tunggu 30 detik.');
-      } else {
-        setErrorMsg(`PIN salah (${5 - newAttempts} kesempatan tersisa).`);
-      }
+      return;
     }
-  };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      handleSubmit();
+    const newAttempts = failedAttempts + 1;
+    setFailedAttempts(newAttempts);
+    setIsShaking(true);
+    setTimeout(() => setIsShaking(false), 450);
+    setPin('');
+
+    if (newAttempts >= 5) {
+      setCooldownSeconds(30);
+      setErrorMsg('Terlalu banyak percobaan salah. Silakan tunggu 30 detik.');
+    } else {
+      setErrorMsg(`PIN salah (${5 - newAttempts} kesempatan tersisa).`);
     }
   };
 
@@ -87,162 +85,147 @@ export const LockScreen: React.FC<LockScreenProps> = ({ pinHash, onUnlock, onRes
     <div
       style={{
         position: 'fixed',
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        backgroundColor: '#0B0F12',
-        zIndex: 999999,
+        inset: 0,
+        backgroundColor: 'var(--bg-app)',
+        zIndex: 9999,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
         padding: '20px',
-        boxSizing: 'border-box',
       }}
-      className="chat-doodle-bg"
     >
       <div
         style={{
           width: '100%',
-          maxWidth: '380px',
-          backgroundColor: '#12181D',
-          border: '1px solid #222D35',
-          borderRadius: '16px',
-          padding: '28px 24px',
+          maxWidth: '350px',
+          backgroundColor: 'var(--bg-sidebar)',
+          border: '1px solid var(--border)',
+          borderRadius: '18px',
+          padding: '28px 22px 24px',
+          boxShadow: 'var(--shadow-md)',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          boxShadow: '0 16px 40px rgba(0,0,0,0.6)',
-          transform: isShaking ? 'translateX(-6px)' : 'none',
-          transition: isShaking ? 'transform 0.1s ease' : 'none',
+          textAlign: 'center',
         }}
       >
-        <div style={{ position: 'relative', marginBottom: '16px' }}>
-          <img src={logoImg} alt="AffiChat" style={{ width: '48px', height: '48px', objectFit: 'contain' }} />
-          <div
-            style={{
-              position: 'absolute',
-              bottom: '-4px',
-              right: '-6px',
-              width: '24px',
-              height: '24px',
-              borderRadius: '50%',
-              backgroundColor: '#00A884',
-              color: '#FFFFFF',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 2px 6px rgba(0,0,0,0.4)',
-            }}
-          >
-            <Lock size={13} />
-          </div>
-        </div>
-
-        <h2 style={{ fontSize: '18px', fontWeight: 600, color: '#E6ECEF', margin: '0 0 6px 0', textAlign: 'center' }}>
-          AffiChat Terkunci
-        </h2>
-        <p style={{ fontSize: '13px', color: '#80929D', margin: '0 0 20px 0', textAlign: 'center', lineHeight: '1.4' }}>
-          Masukkan PIN keamanan untuk membuka akses chat Anda.
-        </p>
-
-        <input
-          ref={inputRef}
-          type="password"
-          inputMode="numeric"
-          pattern="[0-9]*"
-          maxLength={8}
-          value={pin}
-          onChange={(e) => {
-            if (cooldownSeconds > 0) return;
-            const val = e.target.value.replace(/\D/g, '');
-            setPin(val);
-            setErrorMsg(null);
-          }}
-          onKeyDown={handleKeyDown}
-          style={{ position: 'absolute', opacity: 0, pointerEvents: 'none' }}
-          autoFocus
-        />
-
         <div
-          onClick={() => inputRef.current?.focus()}
           style={{
+            width: '56px',
+            height: '56px',
+            borderRadius: '14px',
+            backgroundColor: 'var(--accent-soft)',
+            border: '1px solid var(--accent-border)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: '12px',
-            marginBottom: '20px',
-            cursor: 'pointer',
-            padding: '8px 16px',
-            borderRadius: '8px',
-            backgroundColor: '#182026',
-            border: '1px solid #222D35',
-            minHeight: '44px',
-            width: '100%',
-            boxSizing: 'border-box',
+            marginBottom: '14px',
           }}
         >
-          {Array.from({ length: Math.max(4, pin.length) }).map((_, idx) => (
-            <div
-              key={idx}
-              style={{
-                width: '14px',
-                height: '14px',
-                borderRadius: '50%',
-                backgroundColor: idx < pin.length ? '#00A884' : '#2D3C46',
-                border: idx < pin.length ? '1px solid #00A884' : '1px solid #222D35',
-                transition: 'all 0.15s ease',
-              }}
-            />
-          ))}
+          <img src={logoImg} alt="AffiChat" style={{ width: '34px', height: '34px', objectFit: 'contain' }} />
         </div>
+
+        <h2
+          style={{
+            fontSize: '18px',
+            fontWeight: 600,
+            color: 'var(--text-primary)',
+            marginBottom: '4px',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+          }}
+        >
+          <Lock size={16} color="var(--accent)" /> Layar Terkunci
+        </h2>
+        <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '20px' }}>
+          Masukkan PIN untuk membuka AffiChat Inbox
+        </p>
+
+        {/* PIN Dots + Hidden Keyboard Input */}
+        <form
+          onSubmit={handleSubmit}
+          style={{
+            width: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            marginBottom: '18px',
+          }}
+        >
+          <input
+            ref={inputRef}
+            type="password"
+            inputMode="numeric"
+            value={pin}
+            onChange={(e) => {
+              const cleaned = e.target.value.replace(/\D/g, '').slice(0, 8);
+              setPin(cleaned);
+              setErrorMsg(null);
+            }}
+            style={{ position: 'absolute', opacity: 0, width: '1px', height: '1px', pointerEvents: 'none' }}
+          />
+          <div
+            onClick={() => inputRef.current?.focus()}
+            style={{
+              display: 'flex',
+              gap: '10px',
+              minHeight: '32px',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'text',
+              transform: isShaking ? 'translateX(6px)' : 'none',
+              transition: 'transform 0.1s ease',
+            }}
+          >
+            {Array.from({ length: Math.max(4, Math.min(8, pin.length || 4)) }).map((_, idx) => {
+              const filled = idx < pin.length;
+              return (
+                <span
+                  key={idx}
+                  style={{
+                    width: '14px',
+                    height: '14px',
+                    borderRadius: '9999px',
+                    backgroundColor: filled ? 'var(--accent)' : 'transparent',
+                    border: `2px solid ${filled ? 'var(--accent)' : 'var(--border-strong)'}`,
+                    transition: 'all 0.12s ease',
+                  }}
+                />
+              );
+            })}
+          </div>
+        </form>
 
         {errorMsg && (
           <div
             style={{
+              width: '100%',
+              padding: '8px 10px',
+              borderRadius: '9px',
+              backgroundColor: 'var(--danger-soft)',
+              color: 'var(--danger)',
+              fontSize: '12px',
+              marginBottom: '14px',
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
-              color: '#F15C6D',
-              fontSize: '12px',
-              marginBottom: '16px',
-              textAlign: 'center',
-            }}
-          >
-            <AlertCircle size={14} style={{ flexShrink: 0 }} />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        {cooldownSeconds > 0 && (
-          <div
-            style={{
-              padding: '8px 12px',
-              backgroundColor: 'rgba(245, 166, 35, 0.12)',
-              border: '1px solid rgba(245, 166, 35, 0.3)',
-              borderRadius: '8px',
-              color: '#F5A623',
-              fontSize: '12px',
-              marginBottom: '16px',
-              textAlign: 'center',
-              display: 'flex',
-              alignItems: 'center',
+              justifyContent: 'center',
               gap: '6px',
             }}
           >
-            <ShieldAlert size={15} />
-            <span>Coba lagi dalam {cooldownSeconds} detik</span>
+            <AlertCircle size={14} /> {errorMsg}
           </div>
         )}
 
+        {/* Numeric Keypad */}
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(3, 1fr)',
+            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
             gap: '10px',
             width: '100%',
-            marginBottom: '18px',
+            marginBottom: '16px',
           }}
         >
           {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
@@ -253,17 +236,14 @@ export const LockScreen: React.FC<LockScreenProps> = ({ pinHash, onUnlock, onRes
               onClick={() => handleDigitPress(digit)}
               style={{
                 height: '52px',
-                borderRadius: '10px',
-                backgroundColor: '#182026',
-                border: '1px solid #222D35',
-                color: '#E6ECEF',
-                fontSize: '20px',
+                borderRadius: '11px',
+                backgroundColor: 'var(--bg-muted)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+                fontSize: '19px',
                 fontWeight: 600,
                 cursor: cooldownSeconds > 0 ? 'not-allowed' : 'pointer',
-                transition: 'background-color 0.1s ease',
               }}
-              onMouseDown={(e) => (e.currentTarget.style.backgroundColor = '#222D35')}
-              onMouseUp={(e) => (e.currentTarget.style.backgroundColor = '#182026')}
             >
               {digit}
             </button>
@@ -277,17 +257,14 @@ export const LockScreen: React.FC<LockScreenProps> = ({ pinHash, onUnlock, onRes
             onClick={() => handleDigitPress('0')}
             style={{
               height: '52px',
-              borderRadius: '10px',
-              backgroundColor: '#182026',
-              border: '1px solid #222D35',
-              color: '#E6ECEF',
-              fontSize: '20px',
+              borderRadius: '11px',
+              backgroundColor: 'var(--bg-muted)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-primary)',
+              fontSize: '19px',
               fontWeight: 600,
               cursor: cooldownSeconds > 0 ? 'not-allowed' : 'pointer',
-              transition: 'background-color 0.1s ease',
             }}
-            onMouseDown={(e) => (e.currentTarget.style.backgroundColor = '#222D35')}
-            onMouseUp={(e) => (e.currentTarget.style.backgroundColor = '#182026')}
           >
             0
           </button>
@@ -299,15 +276,14 @@ export const LockScreen: React.FC<LockScreenProps> = ({ pinHash, onUnlock, onRes
             aria-label="Hapus digit"
             style={{
               height: '52px',
-              borderRadius: '10px',
-              backgroundColor: '#182026',
-              border: '1px solid #222D35',
-              color: pin.length > 0 ? '#E6ECEF' : '#53636E',
+              borderRadius: '11px',
+              backgroundColor: 'var(--bg-muted)',
+              border: '1px solid var(--border)',
+              color: pin.length > 0 ? 'var(--text-primary)' : 'var(--text-muted)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: pin.length > 0 && cooldownSeconds === 0 ? 'pointer' : 'default',
-              transition: 'background-color 0.1s ease',
             }}
           >
             <Delete size={20} />
@@ -321,43 +297,87 @@ export const LockScreen: React.FC<LockScreenProps> = ({ pinHash, onUnlock, onRes
           style={{
             width: '100%',
             height: '44px',
-            borderRadius: '8px',
-            backgroundColor: pin.length > 0 && cooldownSeconds === 0 ? '#00A884' : '#222D35',
-            color: pin.length > 0 && cooldownSeconds === 0 ? '#FFFFFF' : '#80929D',
+            borderRadius: '10px',
+            backgroundColor:
+              pin.length > 0 && cooldownSeconds === 0 ? 'var(--accent)' : 'var(--bg-muted)',
+            color: pin.length > 0 && cooldownSeconds === 0 ? '#ffffff' : 'var(--text-muted)',
             fontSize: '14px',
             fontWeight: 600,
             border: 'none',
             cursor: pin.length > 0 && cooldownSeconds === 0 ? 'pointer' : 'default',
-            transition: 'background-color 0.15s ease',
-            marginBottom: '16px',
+            marginBottom: '12px',
           }}
         >
-          Buka Kunci
+          {cooldownSeconds > 0 ? `Tunggu ${cooldownSeconds} dtk…` : 'Buka Kunci'}
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (
-              window.confirm(
-                'Lupa PIN keamanan?\n\nUntuk mereset PIN, semua data lokal di browser ini akan dibersihkan demi keamanan. WhatsApp Anda tetap aman di server gateway.\n\nLanjutkan reset?'
-              )
-            ) {
-              onResetApp();
-            }
-          }}
-          style={{
-            background: 'none',
-            border: 'none',
-            color: '#80929D',
-            fontSize: '12px',
-            cursor: 'pointer',
-            textDecoration: 'underline',
-            padding: '4px',
-          }}
-        >
-          Lupa PIN keamanan?
-        </button>
+        {!showResetConfirm ? (
+          <button
+            type="button"
+            onClick={() => setShowResetConfirm(true)}
+            style={{
+              minHeight: '36px',
+              padding: '0 8px',
+              background: 'none',
+              border: 'none',
+              color: 'var(--text-muted)',
+              fontSize: '12.5px',
+              cursor: 'pointer',
+              textDecoration: 'underline',
+            }}
+          >
+            Lupa PIN keamanan?
+          </button>
+        ) : (
+          <div
+            style={{
+              width: '100%',
+              marginTop: '6px',
+              padding: '12px',
+              borderRadius: '10px',
+              backgroundColor: 'var(--danger-soft)',
+              textAlign: 'left',
+            }}
+          >
+            <p style={{ fontSize: '12px', color: 'var(--text-primary)', lineHeight: 1.45, marginBottom: '10px' }}>
+              Untuk mereset PIN, semua data lokal di browser ini akan dibersihkan. Akun WhatsApp Anda di gateway tetap aman.
+            </p>
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => setShowResetConfirm(false)}
+                style={{
+                  minHeight: '36px',
+                  padding: '0 12px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-strong)',
+                  backgroundColor: 'var(--bg-sidebar)',
+                  fontSize: '12.5px',
+                  cursor: 'pointer',
+                }}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={onResetApp}
+                style={{
+                  minHeight: '36px',
+                  padding: '0 12px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: 'var(--danger)',
+                  color: '#ffffff',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Reset Data Lokal
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

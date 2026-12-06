@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import type { AppSettings, Chat, Message } from './types';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import type { AppSettings, Chat, Message, MessageQuote } from './types';
 import {
   loadSettings,
   saveSettings,
@@ -7,13 +7,20 @@ import {
   saveChats,
   loadMessages,
   saveMessages,
+  sortChats,
   checkIsAppLocked,
   touchLastActive,
   clearLastActive,
 } from './utils/storage';
+import {
+  getAvatarColor,
+  isGroupJid,
+  normalizePhoneNumber,
+  toJid,
+} from './utils/phone';
 import { playNotificationSound } from './utils/sound';
-import { toJid, getAvatarColor, formatPhoneDisplay } from './utils/phone';
-import { WebhookReceiver, type WebhookStatus, type ParsedWebhookMessage } from './services/webhookReceiver';
+import { WebhookReceiver } from './services/webhookReceiver';
+import type { ParsedWebhookMessage, WebhookStatus } from './services/webhookReceiver';
 import { GatewayApiClient } from './services/gatewayApi';
 
 import { SidebarHeader } from './components/SidebarHeader';
@@ -23,25 +30,26 @@ import { EmptyChat } from './components/EmptyChat';
 import { SettingsModal } from './components/SettingsModal';
 import { NewChatModal } from './components/NewChatModal';
 import { LockScreen } from './components/LockScreen';
+import { useUi } from './components/ToastProvider';
 
 export const App: React.FC = () => {
-  const [settings, setSettings] = useState<AppSettings>(loadSettings);
-  const [isLocked, setIsLocked] = useState<boolean>(() => checkIsAppLocked(loadSettings()));
-  const [chats, setChats] = useState<Chat[]>(loadChats);
-  const [messagesMap, setMessagesMap] = useState<Record<string, Message[]>>(loadMessages);
-  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const { showToast } = useUi();
 
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [isLocked, setIsLocked] = useState<boolean>(() => checkIsAppLocked(loadSettings()));
+  const [chats, setChats] = useState<Chat[]>(() => loadChats());
+  const [messagesMap, setMessagesMap] = useState<Record<string, Message[]>>(() => loadMessages());
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [webhookStatus, setWebhookStatus] = useState<WebhookStatus>('disconnected');
   const [isSending, setIsSending] = useState(false);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isNewChatOpen, setIsNewChatOpen] = useState(false);
-
   const [mobileView, setMobileView] = useState<'list' | 'chat'>('list');
 
-  const receiverRef = useRef<WebhookReceiver | null>(null);
   const activeChatIdRef = useRef<string | null>(activeChatId);
   const settingsRef = useRef<AppSettings>(settings);
+  const receiverRef = useRef<WebhookReceiver | null>(null);
 
   useEffect(() => {
     activeChatIdRef.current = activeChatId;
@@ -49,180 +57,249 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     settingsRef.current = settings;
+    const theme = settings.theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', theme);
   }, [settings]);
 
+  // PIN auto-lock monitor
   useEffect(() => {
-    if (!settings.pinHash) {
-      setIsLocked(false);
+    if (!settings.pinHash || isLocked) return;
+
+    const handleActivity = () => touchLastActive();
+    touchLastActive();
+
+    const events = ['mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, handleActivity, { passive: true }));
+
+    const interval = setInterval(() => {
+      if (checkIsAppLocked(settingsRef.current)) {
+        setIsLocked(true);
+      }
+    }, 30_000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, handleActivity));
+      clearInterval(interval);
+    };
+  }, [settings.pinHash, settings.autoLockMinutes, isLocked]);
+
+  // Incoming webhook handler (supports incoming & outgoing sync from phone/bot)
+  const handleIncomingMessage = useCallback((parsed: ParsedWebhookMessage) => {
+    const currentSettings = settingsRef.current;
+
+    if (
+      parsed.sessionId &&
+      currentSettings.sessionId &&
+      parsed.sessionId !== currentSettings.sessionId
+    ) {
       return;
     }
 
-    const minutes = settings.autoLockMinutes ?? 5;
-    if (minutes === 0) return;
+    const { chatId, senderPhone, senderName, isGroup, message } = parsed;
+    const isCurrentlyActive = activeChatIdRef.current === chatId;
 
-    let timer: any = null;
+    let inserted = false;
 
-    const checkAndSchedule = () => {
-      if (timer) clearTimeout(timer);
-
-      const raw = localStorage.getItem('affichat_last_active_at');
-      const lastActive = raw ? parseInt(raw, 10) : Date.now();
-      const elapsedMs = Date.now() - (isNaN(lastActive) ? Date.now() : lastActive);
-      const remainingMs = minutes * 60 * 1000 - elapsedMs;
-
-      if (remainingMs <= 0) {
-        setIsLocked(true);
-      } else {
-        timer = setTimeout(() => {
-          if (settingsRef.current.pinHash) {
-            setIsLocked(true);
-          }
-        }, remainingMs);
+    setMessagesMap((prev) => {
+      const existingList = prev[chatId] || [];
+      if (existingList.some((m) => m.id === message.id)) {
+        return prev;
       }
-    };
+      inserted = true;
+      const updatedList = [...existingList, message];
+      const next = { ...prev, [chatId]: updatedList };
+      saveMessages(next);
+      return next;
+    });
 
-    let lastRecordTime = 0;
-    const recordActivity = () => {
-      const now = Date.now();
-      if (now - lastRecordTime > 2000) {
-        lastRecordTime = now;
-        touchLastActive();
-      }
-      checkAndSchedule();
-    };
-
-    const events = ['mousedown', 'keydown', 'touchstart', 'scroll'];
-    events.forEach((ev) => window.addEventListener(ev, recordActivity, { passive: true }));
-    checkAndSchedule();
-
-    return () => {
-      if (timer) clearTimeout(timer);
-      events.forEach((ev) => window.removeEventListener(ev, recordActivity));
-    };
-  }, [settings.pinHash, settings.autoLockMinutes]);
-
-  // Handle incoming realtime message from Webhook SSE
-  const handleIncomingMessage = useCallback((incoming: ParsedWebhookMessage) => {
-    const { chatId, senderPhone, senderName, message, sessionId: incomingSession } = incoming;
-
-    // Auto-discover and adapt active WhatsApp session ID from incoming webhook
-    if (incomingSession && incomingSession !== settingsRef.current.sessionId) {
-      setSettings((prev) => {
-        const updated = { ...prev, sessionId: incomingSession };
-        saveSettings(updated);
-        return updated;
-      });
+    if (!inserted && message.fromMe) {
+      return;
     }
 
     setChats((prevChats) => {
       const existingIndex = prevChats.findIndex((c) => c.id === chatId);
-      const isCurrentActive = activeChatIdRef.current === chatId;
+      const targetChat = existingIndex >= 0 ? prevChats[existingIndex] : null;
+      const isMuted = Boolean(targetChat?.muted);
 
-      let updatedChats = [...prevChats];
+      if (!message.fromMe && currentSettings.enableSound && !isMuted) {
+        playNotificationSound();
+      }
 
-      if (existingIndex >= 0) {
-        const existing = updatedChats[existingIndex]!;
-        const newUnread = isCurrentActive ? 0 : existing.unreadCount + 1;
+      if (targetChat) {
         const updatedChat: Chat = {
-          ...existing,
-          name: senderName || existing.name,
+          ...targetChat,
+          isGroup: targetChat.isGroup ?? isGroup,
+          name:
+            !message.fromMe && !isGroup && senderName && senderName !== senderPhone
+              ? senderName
+              : targetChat.name,
           lastMessage: message.text,
+          lastMessageFromMe: message.fromMe,
           lastTimestamp: message.timestamp,
-          unreadCount: newUnread,
+          archived: message.fromMe ? targetChat.archived : false,
+          unreadCount:
+            isCurrentlyActive || message.fromMe
+              ? targetChat.unreadCount
+              : targetChat.unreadCount + 1,
         };
-        // Move to top of chat list
-        updatedChats.splice(existingIndex, 1);
-        updatedChats.unshift(updatedChat);
-      } else {
-        const newChat: Chat = {
-          id: chatId,
-          phone: senderPhone,
-          name: senderName || formatPhoneDisplay(senderPhone),
-          avatarColor: getAvatarColor(senderPhone),
-          unreadCount: isCurrentActive ? 0 : 1,
-          lastMessage: message.text,
-          lastTimestamp: message.timestamp,
-        };
-        updatedChats.unshift(newChat);
+        const rest = prevChats.filter((c) => c.id !== chatId);
+        const sorted = sortChats([updatedChat, ...rest]);
+        saveChats(sorted);
+        return sorted;
       }
 
-      saveChats(updatedChats);
-      return updatedChats;
+      const newChat: Chat = {
+        id: chatId,
+        phone: isGroup ? chatId : senderPhone,
+        name: senderName || senderPhone,
+        isGroup,
+        lastMessage: message.text,
+        lastMessageFromMe: message.fromMe,
+        lastTimestamp: message.timestamp,
+        unreadCount: isCurrentlyActive || message.fromMe ? 0 : 1,
+        avatarColor: getAvatarColor(chatId),
+      };
+      const sorted = sortChats([newChat, ...prevChats]);
+      saveChats(sorted);
+      return sorted;
     });
-
-    setMessagesMap((prevMap) => {
-      const chatMessages = prevMap[chatId] || [];
-      // Prevent duplicate messages
-      if (chatMessages.some((m) => m.id === message.id)) {
-        return prevMap;
-      }
-      const updatedMessages = [...chatMessages, message];
-      const newMap = { ...prevMap, [chatId]: updatedMessages };
-      saveMessages(newMap);
-      return newMap;
-    });
-
-    if (settingsRef.current.enableSound) {
-      playNotificationSound();
-    }
   }, []);
 
-  // Initialize and update WebhookReceiver
+  // Live Smee SSE connection
   useEffect(() => {
     if (receiverRef.current) {
       receiverRef.current.disconnect();
+      receiverRef.current = null;
     }
 
-    receiverRef.current = new WebhookReceiver(
+    if (!settings.smeeChannel) {
+      setWebhookStatus('disconnected');
+      return;
+    }
+
+    const receiver = new WebhookReceiver(
       settings.smeeChannel,
       handleIncomingMessage,
-      (status) => setWebhookStatus(status)
+      (status) => setWebhookStatus(status),
+      (sessionState, sid) => {
+        if (sid && settingsRef.current.sessionId && sid !== settingsRef.current.sessionId) return;
+        showToast(
+          `Status perangkat WhatsApp: ${sessionState}`,
+          sessionState === 'connected' ? 'success' : 'warning'
+        );
+      }
     );
 
-    return () => {
-      receiverRef.current?.disconnect();
-    };
-  }, [settings.smeeChannel, handleIncomingMessage]);
+    receiver.connect();
+    receiverRef.current = receiver;
+
+    return () => receiver.disconnect();
+  }, [settings.smeeChannel, handleIncomingMessage, showToast]);
 
   const handleSelectChat = (chatId: string) => {
     setActiveChatId(chatId);
     setMobileView('chat');
 
-    setChats((prevChats) => {
-      const updated = prevChats.map((c) => (c.id === chatId ? { ...c, unreadCount: 0 } : c));
+    setChats((prev) => {
+      const updated = prev.map((c) => (c.id === chatId ? { ...c, unreadCount: 0 } : c));
       saveChats(updated);
       return updated;
     });
   };
 
-  const handleStartNewChat = (phone: string, name?: string) => {
-    const chatId = toJid(phone);
-    const existing = chats.find((c) => c.id === chatId);
+  const handleStartNewChat = (phoneOrJid: string, name?: string) => {
+    const cleanTarget = normalizePhoneNumber(phoneOrJid);
+    const chatId = toJid(cleanTarget);
+    const group = isGroupJid(chatId);
 
-    if (existing) {
-      handleSelectChat(chatId);
-      return;
-    }
+    setChats((prev) => {
+      const existing = prev.find((c) => c.id === chatId);
+      if (existing) {
+        if (name && name !== existing.name) {
+          const updated = prev.map((c) => (c.id === chatId ? { ...c, name } : c));
+          saveChats(updated);
+          return updated;
+        }
+        return prev;
+      }
 
-    const newChat: Chat = {
-      id: chatId,
-      phone,
-      name: name || formatPhoneDisplay(phone),
-      avatarColor: getAvatarColor(phone),
-      unreadCount: 0,
-      lastMessage: '',
-      lastTimestamp: Date.now(),
-    };
+      const newChat: Chat = {
+        id: chatId,
+        phone: group ? chatId : cleanTarget,
+        name: name || cleanTarget,
+        isGroup: group,
+        lastMessage: '',
+        lastTimestamp: Date.now(),
+        unreadCount: 0,
+        avatarColor: getAvatarColor(chatId),
+      };
+      const sorted = sortChats([newChat, ...prev]);
+      saveChats(sorted);
+      return sorted;
+    });
 
-    const updatedChats = [newChat, ...chats];
-    setChats(updatedChats);
-    saveChats(updatedChats);
-    handleSelectChat(chatId);
+    setActiveChatId(chatId);
+    setMobileView('chat');
   };
 
-  const handleSendMessage = async (text: string): Promise<{ success: boolean; error?: string }> => {
-    if (!activeChatId) return { success: false, error: 'Tidak ada percakapan aktif' };
+  const appendOutgoingMessage = (
+    chatId: string,
+    msg: Message,
+    snippet: string
+  ) => {
+    setMessagesMap((prev) => {
+      const list = prev[chatId] || [];
+      const updated = { ...prev, [chatId]: [...list, msg] };
+      saveMessages(updated);
+      return updated;
+    });
 
+    setChats((prev) => {
+      const updated = sortChats(
+        prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                lastMessage: snippet,
+                lastMessageFromMe: true,
+                lastTimestamp: msg.timestamp,
+              }
+            : c
+        )
+      );
+      saveChats(updated);
+      return updated;
+    });
+  };
+
+  const finalizeOutgoingStatus = (
+    chatId: string,
+    tempId: string,
+    success: boolean,
+    realId?: string
+  ) => {
+    setMessagesMap((prev) => {
+      const list = prev[chatId] || [];
+      const updatedList = list.map((m) =>
+        m.id === tempId
+          ? {
+              ...m,
+              id: success && realId ? realId : tempId,
+              status: success ? ('sent' as const) : ('failed' as const),
+            }
+          : m
+      );
+      const updated = { ...prev, [chatId]: updatedList };
+      saveMessages(updated);
+      return updated;
+    });
+  };
+
+  const handleSendMessage = async (
+    text: string,
+    quoted?: MessageQuote
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!activeChatId) return { success: false, error: 'Tidak ada percakapan aktif' };
     const currentChat = chats.find((c) => c.id === activeChatId);
     if (!currentChat) return { success: false, error: 'Kontak tidak ditemukan' };
 
@@ -234,203 +311,131 @@ export const App: React.FC = () => {
       text,
       timestamp: Date.now(),
       status: 'pending',
+      quoted,
     };
 
-    // Optimistically add message
-    setMessagesMap((prev) => {
-      const list = prev[activeChatId] || [];
-      const updated = { ...prev, [activeChatId]: [...list, outgoingMsg] };
-      saveMessages(updated);
-      return updated;
-    });
-
-    // Update last message in chat list
-    setChats((prev) => {
-      const updated = prev.map((c) =>
-        c.id === activeChatId ? { ...c, lastMessage: text, lastTimestamp: Date.now() } : c
-      );
-      saveChats(updated);
-      return updated;
-    });
-
+    appendOutgoingMessage(activeChatId, outgoingMsg, text);
     setIsSending(true);
-
     const res = await GatewayApiClient.sendTextMessage(settings, {
-      to: currentChat.phone,
+      to: currentChat.isGroup ? currentChat.id : currentChat.phone,
       text,
     });
-
     setIsSending(false);
-
-    if (res.success) {
-      setMessagesMap((prev) => {
-        const list = prev[activeChatId] || [];
-        const updatedList = list.map((m) =>
-          m.id === tempId ? { ...m, id: res.messageId || tempId, status: 'sent' as const } : m
-        );
-        const updated = { ...prev, [activeChatId]: updatedList };
-        saveMessages(updated);
-        return updated;
-      });
-      return { success: true };
-    } else {
-      setMessagesMap((prev) => {
-        const list = prev[activeChatId] || [];
-        const updatedList = list.map((m) =>
-          m.id === tempId ? { ...m, status: 'failed' as const } : m
-        );
-        const updated = { ...prev, [activeChatId]: updatedList };
-        saveMessages(updated);
-        return updated;
-      });
-      return { success: false, error: res.error };
-    }
+    finalizeOutgoingStatus(activeChatId, tempId, res.success, res.messageId);
+    return res.success ? { success: true } : { success: false, error: res.error };
   };
 
   const handleSendImage = async (
     dataUrl: string,
-    caption?: string
+    caption?: string,
+    quoted?: MessageQuote
   ): Promise<{ success: boolean; error?: string }> => {
     if (!activeChatId) return { success: false, error: 'Tidak ada percakapan aktif' };
-
     const currentChat = chats.find((c) => c.id === activeChatId);
     if (!currentChat) return { success: false, error: 'Kontak tidak ditemukan' };
 
     const tempId = `outgoing_img_${Date.now()}`;
-    const outgoingMsg: Message = {
-      id: tempId,
-      chatId: activeChatId,
-      fromMe: true,
-      text: caption || '[Foto]',
-      timestamp: Date.now(),
-      status: 'pending',
-      media: {
-        image: dataUrl,
+    const snippet = caption || '[Foto]';
+    appendOutgoingMessage(
+      activeChatId,
+      {
+        id: tempId,
+        chatId: activeChatId,
+        fromMe: true,
+        text: snippet,
+        timestamp: Date.now(),
+        status: 'pending',
+        media: { image: dataUrl },
+        quoted,
       },
-    };
-
-    setMessagesMap((prev) => {
-      const list = prev[activeChatId] || [];
-      const updated = { ...prev, [activeChatId]: [...list, outgoingMsg] };
-      saveMessages(updated);
-      return updated;
-    });
-
-    setChats((prev) => {
-      const updated = prev.map((c) =>
-        c.id === activeChatId ? { ...c, lastMessage: caption || '[Foto]', lastTimestamp: Date.now() } : c
-      );
-      saveChats(updated);
-      return updated;
-    });
+      snippet
+    );
 
     setIsSending(true);
-
     const res = await GatewayApiClient.sendImageMessage(settings, {
-      to: currentChat.phone,
+      to: currentChat.isGroup ? currentChat.id : currentChat.phone,
       image: dataUrl,
       caption: caption || '',
     });
-
     setIsSending(false);
+    finalizeOutgoingStatus(activeChatId, tempId, res.success, res.messageId);
+    return res.success ? { success: true } : { success: false, error: res.error };
+  };
 
-    if (res.success) {
-      setMessagesMap((prev) => {
-        const list = prev[activeChatId] || [];
-        const updatedList = list.map((m) =>
-          m.id === tempId ? { ...m, id: res.messageId || tempId, status: 'sent' as const } : m
-        );
-        const updated = { ...prev, [activeChatId]: updatedList };
-        saveMessages(updated);
-        return updated;
-      });
-      return { success: true };
-    } else {
-      setMessagesMap((prev) => {
-        const list = prev[activeChatId] || [];
-        const updatedList = list.map((m) =>
-          m.id === tempId ? { ...m, status: 'failed' as const } : m
-        );
-        const updated = { ...prev, [activeChatId]: updatedList };
-        saveMessages(updated);
-        return updated;
-      });
-      return { success: false, error: res.error };
-    }
+  const handleSendVideo = async (
+    dataUrl: string,
+    caption?: string,
+    quoted?: MessageQuote
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!activeChatId) return { success: false, error: 'Tidak ada percakapan aktif' };
+    const currentChat = chats.find((c) => c.id === activeChatId);
+    if (!currentChat) return { success: false, error: 'Kontak tidak ditemukan' };
+
+    const tempId = `outgoing_vid_${Date.now()}`;
+    const snippet = caption || '[Video]';
+    appendOutgoingMessage(
+      activeChatId,
+      {
+        id: tempId,
+        chatId: activeChatId,
+        fromMe: true,
+        text: snippet,
+        timestamp: Date.now(),
+        status: 'pending',
+        media: { video: dataUrl },
+        quoted,
+      },
+      snippet
+    );
+
+    setIsSending(true);
+    const res = await GatewayApiClient.sendVideoMessage(settings, {
+      to: currentChat.isGroup ? currentChat.id : currentChat.phone,
+      video: dataUrl,
+      caption: caption || '',
+    });
+    setIsSending(false);
+    finalizeOutgoingStatus(activeChatId, tempId, res.success, res.messageId);
+    return res.success ? { success: true } : { success: false, error: res.error };
   };
 
   const handleSendDocument = async (
     dataUrl: string,
     filename: string,
-    caption?: string
+    caption?: string,
+    quoted?: MessageQuote
   ): Promise<{ success: boolean; error?: string }> => {
     if (!activeChatId) return { success: false, error: 'Tidak ada percakapan aktif' };
-
     const currentChat = chats.find((c) => c.id === activeChatId);
     if (!currentChat) return { success: false, error: 'Kontak tidak ditemukan' };
 
     const tempId = `outgoing_doc_${Date.now()}`;
-    const outgoingMsg: Message = {
-      id: tempId,
-      chatId: activeChatId,
-      fromMe: true,
-      text: caption || `[Dokumen: ${filename}]`,
-      timestamp: Date.now(),
-      status: 'pending',
-      media: {
-        document: dataUrl,
+    const snippet = caption || `[Dokumen: ${filename}]`;
+    appendOutgoingMessage(
+      activeChatId,
+      {
+        id: tempId,
+        chatId: activeChatId,
+        fromMe: true,
+        text: snippet,
+        timestamp: Date.now(),
+        status: 'pending',
+        media: { document: dataUrl, filename },
+        quoted,
       },
-    };
-
-    setMessagesMap((prev) => {
-      const list = prev[activeChatId] || [];
-      const updated = { ...prev, [activeChatId]: [...list, outgoingMsg] };
-      saveMessages(updated);
-      return updated;
-    });
-
-    setChats((prev) => {
-      const updated = prev.map((c) =>
-        c.id === activeChatId ? { ...c, lastMessage: caption || `[Dokumen: ${filename}]`, lastTimestamp: Date.now() } : c
-      );
-      saveChats(updated);
-      return updated;
-    });
+      snippet
+    );
 
     setIsSending(true);
-
     const res = await GatewayApiClient.sendDocumentMessage(settings, {
-      to: currentChat.phone,
+      to: currentChat.isGroup ? currentChat.id : currentChat.phone,
       document: dataUrl,
       filename,
       caption: caption || '',
     });
-
     setIsSending(false);
-
-    if (res.success) {
-      setMessagesMap((prev) => {
-        const list = prev[activeChatId] || [];
-        const updatedList = list.map((m) =>
-          m.id === tempId ? { ...m, id: res.messageId || tempId, status: 'sent' as const } : m
-        );
-        const updated = { ...prev, [activeChatId]: updatedList };
-        saveMessages(updated);
-        return updated;
-      });
-      return { success: true };
-    } else {
-      setMessagesMap((prev) => {
-        const list = prev[activeChatId] || [];
-        const updatedList = list.map((m) =>
-          m.id === tempId ? { ...m, status: 'failed' as const } : m
-        );
-        const updated = { ...prev, [activeChatId]: updatedList };
-        saveMessages(updated);
-        return updated;
-      });
-      return { success: false, error: res.error };
-    }
+    finalizeOutgoingStatus(activeChatId, tempId, res.success, res.messageId);
+    return res.success ? { success: true } : { success: false, error: res.error };
   };
 
   const handleDeleteMessage = async (
@@ -438,32 +443,25 @@ export const App: React.FC = () => {
     mode: 'forEveryone' | 'forMe'
   ): Promise<{ success: boolean; error?: string }> => {
     if (!activeChatId) return { success: false, error: 'Tidak ada percakapan aktif' };
-
     const currentChat = chats.find((c) => c.id === activeChatId);
     if (!currentChat) return { success: false, error: 'Kontak tidak ditemukan' };
 
     if (mode === 'forEveryone') {
       setIsSending(true);
       const res = await GatewayApiClient.deleteMessage(settings, {
-        to: currentChat.phone,
+        to: currentChat.isGroup ? currentChat.id : currentChat.phone,
         messageId,
       });
       setIsSending(false);
-
       if (!res.success) {
         return { success: false, error: res.error || 'Gagal menarik pesan dari server' };
       }
 
-      // Mark message as revoked in local store
       setMessagesMap((prev) => {
         const list = prev[activeChatId] || [];
         const updatedList = list.map((m) =>
           m.id === messageId
-            ? {
-                ...m,
-                text: '🚫 Pesan ini telah ditarik / dihapus',
-                media: undefined,
-              }
+            ? { ...m, revoked: true, text: 'Pesan ini telah ditarik / dihapus', media: undefined }
             : m
         );
         const updated = { ...prev, [activeChatId]: updatedList };
@@ -471,16 +469,88 @@ export const App: React.FC = () => {
         return updated;
       });
       return { success: true };
-    } else {
-      // mode === 'forMe': remove locally from this chat
-      setMessagesMap((prev) => {
-        const list = prev[activeChatId] || [];
-        const updatedList = list.filter((m) => m.id !== messageId);
-        const updated = { ...prev, [activeChatId]: updatedList };
-        saveMessages(updated);
-        return updated;
-      });
-      return { success: true };
+    }
+
+    setMessagesMap((prev) => {
+      const list = prev[activeChatId] || [];
+      const updated = { ...prev, [activeChatId]: list.filter((m) => m.id !== messageId) };
+      saveMessages(updated);
+      return updated;
+    });
+    return { success: true };
+  };
+
+  const updateChatFlag = (chatId: string, updater: (c: Chat) => Chat, toastMsg?: string) => {
+    setChats((prev) => {
+      const updated = sortChats(prev.map((c) => (c.id === chatId ? updater(c) : c)));
+      saveChats(updated);
+      return updated;
+    });
+    if (toastMsg) showToast(toastMsg, 'info');
+  };
+
+  const handleTogglePin = (chatId: string) => {
+    const target = chats.find((c) => c.id === chatId);
+    updateChatFlag(
+      chatId,
+      (c) => ({ ...c, pinned: !c.pinned }),
+      target?.pinned ? 'Sematan chat dilepas' : 'Chat disematkan'
+    );
+  };
+
+  const handleToggleMute = (chatId: string) => {
+    const target = chats.find((c) => c.id === chatId);
+    updateChatFlag(
+      chatId,
+      (c) => ({ ...c, muted: !c.muted }),
+      target?.muted ? 'Notifikasi obrolan dibunyikan' : 'Notifikasi obrolan dibisukan'
+    );
+  };
+
+  const handleToggleArchive = (chatId: string) => {
+    const target = chats.find((c) => c.id === chatId);
+    const archiving = !target?.archived;
+    updateChatFlag(
+      chatId,
+      (c) => ({ ...c, archived: archiving }),
+      archiving ? 'Obrolan diarsipkan' : 'Obrolan dikeluarkan dari arsip'
+    );
+    if (archiving && activeChatId === chatId) {
+      setActiveChatId(null);
+      setMobileView('list');
+    }
+  };
+
+  const handleClearChat = (chatId: string) => {
+    setMessagesMap((prev) => {
+      const next = { ...prev, [chatId]: [] };
+      saveMessages(next);
+      return next;
+    });
+    setChats((prev) => {
+      const updated = prev.map((c) =>
+        c.id === chatId ? { ...c, lastMessage: '', lastMessageFromMe: false } : c
+      );
+      saveChats(updated);
+      return updated;
+    });
+  };
+
+  const handleDeleteChat = (chatId: string) => {
+    setMessagesMap((prev) => {
+      const next = { ...prev };
+      delete next[chatId];
+      saveMessages(next);
+      return next;
+    });
+    setChats((prev) => {
+      const next = prev.filter((c) => c.id !== chatId);
+      saveChats(next);
+      return next;
+    });
+    if (activeChatId === chatId) {
+      setActiveChatId(null);
+      setMobileView('list');
     }
   };
 
@@ -490,52 +560,49 @@ export const App: React.FC = () => {
     saveSettings(newSettings);
   };
 
-  const handleUnlock = () => {
-    touchLastActive();
-    setIsLocked(false);
+  const handleToggleTheme = () => {
+    const nextTheme: 'light' | 'dark' = settings.theme === 'dark' ? 'light' : 'dark';
+    const next = { ...settings, theme: nextTheme };
+    setSettings(next);
+    saveSettings(next);
   };
 
-  const handleLockNow = () => {
-    clearLastActive();
-    setIsLocked(true);
-  };
-
-  const handleClearChats = () => {
-    setChats([]);
-    setMessagesMap({});
-    setActiveChatId(null);
-  };
-
-  const handleFullResetApp = () => {
-    localStorage.clear();
-    setSettings(loadSettings());
-    setChats([]);
-    setMessagesMap({});
-    setActiveChatId(null);
-    setIsLocked(false);
-  };
-
-  const activeChat = chats.find((c) => c.id === activeChatId);
+  const activeChat = chats.find((c) => c.id === activeChatId) || null;
   const activeMessages = activeChatId ? messagesMap[activeChatId] || [] : [];
 
   return (
-    <div className="app-container">
+    <div className="inbox-shell">
       {isLocked && settings.pinHash && (
         <LockScreen
           pinHash={settings.pinHash}
-          onUnlock={handleUnlock}
-          onResetApp={handleFullResetApp}
+          onUnlock={() => {
+            touchLastActive();
+            setIsLocked(false);
+          }}
+          onResetApp={() => {
+            localStorage.clear();
+            setSettings(loadSettings());
+            setChats([]);
+            setMessagesMap({});
+            setActiveChatId(null);
+            setIsLocked(false);
+          }}
         />
       )}
 
-      <div className={`sidebar-pane ${mobileView === 'chat' ? 'hidden-mobile' : ''}`}>
+      {/* Left Sidebar (List & Search & Tabs matching wa-gateway Inbox) */}
+      <aside className={`inbox-sidebar ${mobileView === 'chat' ? 'pane-hidden-mobile' : ''}`}>
         <SidebarHeader
           sessionId={settings.sessionId}
           webhookStatus={webhookStatus}
-          onOpenNewChat={() => setIsNewChatOpen(true)}
           onOpenSettings={() => setIsSettingsOpen(true)}
           hasPin={Boolean(settings.pinHash)}
-          onLockNow={handleLockNow}
+          onLockNow={() => {
+            clearLastActive();
+            setIsLocked(true);
+          }}
+          theme={settings.theme === 'dark' ? 'dark' : 'light'}
+          onToggleTheme={handleToggleTheme}
         />
         <ChatList
           chats={chats}
@@ -543,29 +610,38 @@ export const App: React.FC = () => {
           onSelectChat={handleSelectChat}
           onOpenNewChat={() => setIsNewChatOpen(true)}
         />
-      </div>
+      </aside>
 
-      <div className={`chat-pane ${mobileView === 'list' ? 'hidden-mobile' : ''}`}>
+      {/* Main Conversation Section */}
+      <section className={`inbox-main ${mobileView === 'list' ? 'pane-hidden-mobile' : ''}`}>
         {activeChat ? (
           <ChatArea
+            key={activeChat.id}
             chat={activeChat}
             messages={activeMessages}
+            settings={settings}
+            isSending={isSending}
             onSendMessage={handleSendMessage}
             onSendImage={handleSendImage}
+            onSendVideo={handleSendVideo}
             onSendDocument={handleSendDocument}
             onDeleteMessage={handleDeleteMessage}
             onBackMobile={() => setMobileView('list')}
-            isSending={isSending}
-            gatewayUrl={settings.gatewayUrl}
-            apiKey={settings.apiKey}
+            onTogglePin={handleTogglePin}
+            onToggleMute={handleToggleMute}
+            onToggleArchive={handleToggleArchive}
+            onClearChat={handleClearChat}
+            onDeleteChat={handleDeleteChat}
+            onOpenDirectChat={handleStartNewChat}
           />
         ) : (
           <EmptyChat
             onOpenSettings={() => setIsSettingsOpen(true)}
+            onOpenNewChat={() => setIsNewChatOpen(true)}
             isConfigured={Boolean(settings.apiKey.trim())}
           />
         )}
-      </div>
+      </section>
 
       <SettingsModal
         isOpen={isSettingsOpen}
@@ -573,13 +649,19 @@ export const App: React.FC = () => {
         settings={settings}
         onSaveSettings={handleSaveSettings}
         webhookStatus={webhookStatus}
-        onClearChats={handleClearChats}
+        onClearChats={() => {
+          setChats([]);
+          setMessagesMap({});
+          setActiveChatId(null);
+          setMobileView('list');
+        }}
       />
 
       <NewChatModal
         isOpen={isNewChatOpen}
         onClose={() => setIsNewChatOpen(false)}
         onStartChat={handleStartNewChat}
+        settings={settings}
       />
     </div>
   );

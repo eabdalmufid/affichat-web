@@ -13,12 +13,16 @@ import {
   AlertTriangle,
   Lock,
   ShieldCheck,
+  Loader2,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import type { AppSettings } from '../types';
 import { exportBackup, clearAllData } from '../utils/storage';
 import type { WebhookStatus } from '../services/webhookReceiver';
 import { GatewayApiClient } from '../services/gatewayApi';
 import { hashPin, verifyPin } from '../utils/security';
+import { useUi } from './ToastProvider';
 import logoImg from '../assets/logo-nobg.png';
 
 interface SettingsModalProps {
@@ -38,6 +42,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   webhookStatus,
   onClearChats,
 }) => {
+  const { showToast, confirm } = useUi();
   const [formData, setFormData] = useState<AppSettings>({ ...settings });
   const [isCopied, setIsCopied] = useState(false);
   const [isTestingKey, setIsTestingKey] = useState(false);
@@ -48,7 +53,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newPinInput, setNewPinInput] = useState('');
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
-  const [pinSuccessMsg, setPinSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -56,9 +60,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setTestResult(null);
       setPinDialogMode(null);
       setPinError(null);
-      setPinSuccessMsg(null);
     }
   }, [isOpen, settings]);
+
+  if (!isOpen) return null;
 
   const handleOpenPinDialog = (mode: 'setup' | 'change' | 'disable') => {
     setPinDialogMode(mode);
@@ -85,8 +90,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setFormData(updated);
       onSaveSettings(updated);
       setPinDialogMode(null);
-      setPinSuccessMsg('PIN keamanan berhasil diaktifkan!');
-      setTimeout(() => setPinSuccessMsg(null), 3500);
+      showToast('PIN keamanan diaktifkan', 'success');
       return;
     }
 
@@ -100,8 +104,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setFormData(updated);
       onSaveSettings(updated);
       setPinDialogMode(null);
-      setPinSuccessMsg('PIN keamanan dinonaktifkan.');
-      setTimeout(() => setPinSuccessMsg(null), 3500);
+      showToast('PIN keamanan dinonaktifkan', 'info');
       return;
     }
 
@@ -124,24 +127,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setFormData(updated);
       onSaveSettings(updated);
       setPinDialogMode(null);
-      setPinSuccessMsg('PIN berhasil diperbarui!');
-      setTimeout(() => setPinSuccessMsg(null), 3500);
-      return;
+      showToast('PIN keamanan diperbarui', 'success');
     }
   };
-
-  if (!isOpen) return null;
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     onSaveSettings(formData);
+    showToast('Pengaturan disimpan', 'success');
     onClose();
   };
 
   const handleGenerateSmee = () => {
     const randomId = Math.random().toString(36).substring(2, 10);
-    const generatedUrl = `https://smee.io/affichat_${randomId}`;
-    setFormData((prev) => ({ ...prev, smeeChannel: generatedUrl }));
+    setFormData((prev) => ({ ...prev, smeeChannel: `https://smee.io/affichat_${randomId}` }));
   };
 
   const handleTestApiKey = async () => {
@@ -160,6 +159,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!formData.smeeChannel) return;
     navigator.clipboard.writeText(formData.smeeChannel);
     setIsCopied(true);
+    showToast('URL Webhook disalin', 'success');
     setTimeout(() => setIsCopied(false), 2000);
   };
 
@@ -172,564 +172,513 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     a.download = `affichat_backup_${new Date().toISOString().split('T')[0]}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    showToast('Cadangan JSON diunduh', 'success');
+  };
+
+  const handleClearAllChats = async () => {
+    const ok = await confirm({
+      title: 'Hapus Semua Riwayat Chat?',
+      message: 'Seluruh percakapan dan pesan yang tersimpan di browser ini akan dihapus permanen.',
+      confirmText: 'Hapus Semua',
+      destructive: true,
+    });
+    if (ok) {
+      clearAllData();
+      onClearChats();
+      showToast('Seluruh riwayat chat dihapus', 'info');
+    }
   };
 
   const isWebhookReady = webhookStatus === 'connected';
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Pengaturan Inbox"
+      onClick={onClose}
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'rgba(0, 0, 0, 0.75)',
+        backgroundColor: 'var(--bg-overlay)',
         backdropFilter: 'blur(3px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        zIndex: 50,
+        zIndex: 90,
         padding: '16px',
       }}
-      onClick={onClose}
     >
       <div
+        className="animate-in"
+        onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',
-          maxWidth: '520px',
+          maxWidth: '540px',
           maxHeight: '90dvh',
           display: 'flex',
           flexDirection: 'column',
           backgroundColor: 'var(--bg-sidebar)',
-          borderRadius: '12px',
+          borderRadius: '14px',
           border: '1px solid var(--border)',
-          boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.5)',
+          boxShadow: 'var(--shadow-md)',
           overflow: 'hidden',
         }}
-        onClick={(e) => e.stopPropagation()}
       >
+        {/* Header */}
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             padding: '14px 18px',
-            backgroundColor: 'var(--bg-header)',
             borderBottom: '1px solid var(--border)',
             flexShrink: 0,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <img
-              src={logoImg}
-              alt="AffiChat"
-              style={{ width: '28px', height: '28px', objectFit: 'contain' }}
-            />
+            <img src={logoImg} alt="AffiChat" style={{ width: '28px', height: '28px', objectFit: 'contain' }} />
             <div>
-              <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
-                Pengaturan WhatsApp
+              <h3 style={{ fontSize: '15.5px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                Pengaturan Gateway &amp; Inbox
               </h3>
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                Integrasi REST API & Webhook AffiChat
-              </span>
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                Koneksi REST API &amp; Webhook Live AffiChat
+              </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            aria-label="Tutup"
-            style={{
-              background: 'none',
-              border: 'none',
-              color: 'var(--text-secondary)',
-              cursor: 'pointer',
-              padding: '6px',
-              borderRadius: '6px',
-              display: 'inline-flex',
-            }}
-          >
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Tutup">
             <X size={18} />
           </button>
         </div>
 
-        <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          <div style={{ flex: 1, overflowY: 'auto', padding: '18px' }}>
+        <form
+          onSubmit={handleSave}
+          style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}
+        >
+          <div
+            style={{
+              flex: 1,
+              overflowY: 'auto',
+              padding: '18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+            }}
+          >
+            {/* Webhook Status Banner */}
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                padding: '8px 12px',
-                backgroundColor: 'var(--bg-header)',
-                borderRadius: '8px',
-                marginBottom: '16px',
+                gap: '10px',
+                padding: '10px 14px',
+                borderRadius: '10px',
                 border: '1px solid var(--border)',
+                backgroundColor: 'var(--bg-muted)',
               }}
             >
-              <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                Server Gateway: <strong style={{ color: 'var(--text-primary)' }}>chat.affidev.com</strong>
+              <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-primary)' }}>
+                Status Listener Webhook
               </span>
-              <span style={{ fontSize: '11px', color: 'var(--accent)', fontWeight: 600 }}>
-                Terhubung Otomatis
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  color: isWebhookReady
+                    ? 'var(--accent)'
+                    : webhookStatus === 'connecting'
+                      ? 'var(--warning)'
+                      : 'var(--danger)',
+                }}
+              >
+                <span
+                  style={{
+                    width: '8px',
+                    height: '8px',
+                    borderRadius: '9999px',
+                    backgroundColor: 'currentColor',
+                  }}
+                />
+                {isWebhookReady
+                  ? 'Terhubung'
+                  : webhookStatus === 'connecting'
+                    ? 'Menghubungkan…'
+                    : 'Terputus'}
               </span>
             </div>
 
-            <div style={{ marginBottom: '16px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
-                <label style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-primary)' }}>
-                  API Key AffiChat <span style={{ color: 'var(--danger)' }}>*</span>
-                </label>
-                <a
-                  href="https://chat.affidev.com/dashboard/apikeys"
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{
-                    fontSize: '11px',
-                    color: 'var(--accent)',
-                    textDecoration: 'none',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '3px',
-                  }}
-                >
-                  <span>Buka Menu API Key</span>
-                  <ExternalLink size={11} />
-                </a>
-              </div>
-              <div style={{ position: 'relative' }}>
-                <Key size={15} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '12px' }} />
+            {/* API Key */}
+            <div>
+              <label style={labelStyle}>
+                <Key size={14} color="var(--accent)" /> API Key AffiChat
+              </label>
+              <div style={{ display: 'flex', gap: '8px' }}>
                 <input
                   type="password"
-                  placeholder="Tempel wag_live_... di sini"
+                  placeholder="Tempel API Key dari chat.affidev.com"
                   value={formData.apiKey}
                   onChange={(e) => {
                     setFormData({ ...formData, apiKey: e.target.value });
                     setTestResult(null);
                   }}
-                  style={{
-                    width: '100%',
-                    padding: '9px 105px 9px 34px',
-                    backgroundColor: 'var(--bg-input)',
-                    border: '1px solid var(--border)',
-                    borderRadius: '8px',
-                    color: 'var(--text-primary)',
-                    fontSize: '13px',
-                    outline: 'none',
-                    boxSizing: 'border-box',
-                  }}
-                  required
+                  style={{ ...inputStyle, flex: 1 }}
                 />
                 <button
                   type="button"
-                  onClick={handleTestApiKey}
                   disabled={isTestingKey}
+                  onClick={handleTestApiKey}
                   style={{
-                    position: 'absolute',
-                    right: '6px',
-                    top: '6px',
-                    bottom: '6px',
-                    padding: '0 10px',
-                    borderRadius: '6px',
-                    backgroundColor: 'var(--bg-header)',
-                    border: '1px solid var(--border)',
-                    color: 'var(--accent)',
-                    cursor: isTestingKey ? 'wait' : 'pointer',
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    display: 'flex',
+                    minHeight: '42px',
+                    padding: '0 14px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-strong)',
+                    backgroundColor: 'var(--bg-muted)',
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
                     alignItems: 'center',
-                    justifyContent: 'center',
+                    gap: '6px',
+                    flexShrink: 0,
                   }}
                 >
-                  {isTestingKey ? 'Memeriksa...' : 'Periksa Key'}
+                  {isTestingKey ? <Loader2 size={14} className="spin-animate" /> : 'Uji Key'}
                 </button>
               </div>
-
               {testResult && (
-                <div
+                <p
                   style={{
                     marginTop: '6px',
-                    padding: '7px 10px',
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    lineHeight: '1.4',
-                    backgroundColor: testResult.success ? 'rgba(0, 168, 132, 0.12)' : 'rgba(241, 92, 109, 0.12)',
+                    fontSize: '12.5px',
                     color: testResult.success ? 'var(--accent)' : 'var(--danger)',
-                    border: `1px solid ${testResult.success ? 'rgba(0, 168, 132, 0.25)' : 'rgba(241, 92, 109, 0.25)'}`,
                   }}
                 >
                   {testResult.message}
-                </div>
+                </p>
               )}
-
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
-                Salin dari menu <strong>API Key</strong> di dashboard akun chat.affidev.com Anda.
-              </span>
+              <a
+                href="https://chat.affidev.com/dashboard/api-keys"
+                target="_blank"
+                rel="noreferrer"
+                style={{
+                  marginTop: '6px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '12px',
+                  color: 'var(--accent)',
+                  textDecoration: 'none',
+                }}
+              >
+                Kelola API Key di Dashboard <ExternalLink size={12} />
+              </a>
             </div>
 
-            <div style={{ marginBottom: '18px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
-                <label style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-primary)' }}>
-                  ID Sesi WhatsApp (Device) <span style={{ color: 'var(--danger)' }}>*</span>
-                </label>
-                <a
-                  href="https://chat.affidev.com/dashboard/sessions"
-                  target="_blank"
-                  rel="noreferrer"
+            {/* Session ID */}
+            <div>
+              <label style={labelStyle}>
+                <Smartphone size={14} color="var(--accent)" /> ID Sesi WhatsApp (Session ID)
+              </label>
+              <input
+                type="text"
+                placeholder="Contoh: default atau affichat_xxxx"
+                value={formData.sessionId}
+                onChange={(e) => setFormData({ ...formData, sessionId: e.target.value })}
+                style={inputStyle}
+              />
+              <p style={{ marginTop: '5px', fontSize: '12px', color: 'var(--text-muted)' }}>
+                Samakan persis dengan ID perangkat di menu <strong>Perangkat</strong> dashboard AffiChat.
+              </p>
+            </div>
+
+            {/* Webhook Smee URL */}
+            <div>
+              <label style={labelStyle}>
+                <Radio size={14} color="var(--accent)" /> Link Webhook Smee (Untuk Pesan Masuk Live)
+              </label>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <input
+                  type="url"
+                  placeholder="https://smee.io/affichat_xxxx"
+                  value={formData.smeeChannel}
+                  onChange={(e) => setFormData({ ...formData, smeeChannel: e.target.value })}
+                  style={{ ...inputStyle, flex: 1 }}
+                />
+                <button
+                  type="button"
+                  onClick={handleCopySmee}
+                  disabled={!formData.smeeChannel}
+                  title="Salin link webhook"
+                  aria-label="Salin link webhook"
                   style={{
-                    fontSize: '11px',
-                    color: 'var(--accent)',
-                    textDecoration: 'none',
+                    minWidth: '42px',
+                    minHeight: '42px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-strong)',
+                    backgroundColor: 'var(--bg-muted)',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '3px',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
                   }}
                 >
-                  <span>Lihat di Menu Perangkat</span>
-                  <ExternalLink size={11} />
-                </a>
+                  {isCopied ? <Check size={16} color="var(--accent)" /> : <Copy size={16} />}
+                </button>
               </div>
-              <div style={{ position: 'relative' }}>
-                <Smartphone size={15} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '11px' }} />
-                <input
-                  type="text"
-                  placeholder="Contoh: affichat_4b64bd92"
-                  value={formData.sessionId}
-                  onChange={(e) => setFormData({ ...formData, sessionId: e.target.value })}
-                  style={{
-                    width: '100%',
-                    padding: '9px 12px 9px 34px',
-                    backgroundColor: 'var(--bg-input)',
-                    border: '1px solid var(--border)',
-                    borderRadius: '8px',
-                    color: 'var(--text-primary)',
-                    fontSize: '13px',
-                    outline: 'none',
-                    boxSizing: 'border-box',
-                  }}
-                  required
-                />
-              </div>
-
-              {formData.sessionId.trim().toLowerCase() === 'default' && (
-                <div
-                  style={{
-                    marginTop: '6px',
-                    padding: '7px 10px',
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    lineHeight: '1.4',
-                    backgroundColor: 'rgba(245, 166, 35, 0.12)',
-                    color: '#F5A623',
-                    border: '1px solid rgba(245, 166, 35, 0.3)',
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: '6px',
-                  }}
-                >
-                  <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '1px' }} />
-                  <span>
-                    AffiChat menggunakan ID Sesi acak (misal: <strong>affichat_xxxx</strong>). Pastikan kolom ini diisi persis sama dengan yang ada di menu <strong>Perangkat</strong> agar pesan tidak ditolak.
-                  </span>
-                </div>
-              )}
-
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', display: 'block', lineHeight: '1.4' }}>
-                Wajib sama persis dengan kolom <strong>ID Sesi</strong> di menu <strong>Perangkat</strong> (dashboard chat.affidev.com).
-              </span>
-            </div>
-
-            <div
-              style={{
-                marginBottom: '18px',
-                padding: '14px',
-                backgroundColor: 'rgba(255, 255, 255, 0.02)',
-                border: '1px solid var(--border)',
-                borderRadius: '8px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <label style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                  Link Penerima Pesan (Webhook)
-                </label>
-                <span
-                  style={{
-                    fontSize: '11px',
-                    color: isWebhookReady ? 'var(--accent)' : 'var(--text-muted)',
-                    fontWeight: isWebhookReady ? 600 : 400,
-                  }}
-                >
-                  {isWebhookReady ? 'Siap Menerima Pesan' : 'Belum Terhubung'}
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px' }}>
-                <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                  Langkah mudah agar pesan masuk tampil otomatis:
-                </span>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
-                  <div style={{ padding: '6px 8px', borderRadius: '6px', backgroundColor: 'var(--bg-header)', border: '1px solid var(--border)', fontSize: '11px', color: 'var(--text-secondary)', textAlign: 'center' }}>
-                    <strong style={{ color: 'var(--accent)' }}>1.</strong> Buat Link
-                  </div>
-                  <div style={{ padding: '6px 8px', borderRadius: '6px', backgroundColor: 'var(--bg-header)', border: '1px solid var(--border)', fontSize: '11px', color: 'var(--text-secondary)', textAlign: 'center' }}>
-                    <strong style={{ color: 'var(--accent)' }}>2.</strong> Salin Link
-                  </div>
-                  <div style={{ padding: '6px 8px', borderRadius: '6px', backgroundColor: 'var(--bg-header)', border: '1px solid var(--border)', fontSize: '11px', color: 'var(--text-secondary)', textAlign: 'center' }}>
-                    <strong style={{ color: 'var(--accent)' }}>3.</strong> Tempel di Webhooks
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <div style={{ position: 'relative', flex: 1 }}>
-                  <Radio size={15} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '11px' }} />
-                  <input
-                    type="url"
-                    placeholder="https://smee.io/..."
-                    value={formData.smeeChannel}
-                    onChange={(e) => setFormData({ ...formData, smeeChannel: e.target.value })}
-                    style={{
-                      width: '100%',
-                      padding: '9px 12px 9px 34px',
-                      backgroundColor: 'var(--bg-input)',
-                      border: '1px solid var(--border)',
-                      borderRadius: '8px',
-                      color: 'var(--text-primary)',
-                      fontSize: '13px',
-                      outline: 'none',
-                      boxSizing: 'border-box',
-                    }}
-                  />
-                </div>
+              <div
+                style={{
+                  marginTop: '8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  flexWrap: 'wrap',
+                }}
+              >
                 <button
                   type="button"
                   onClick={handleGenerateSmee}
                   style={{
-                    padding: '0 14px',
+                    minHeight: '34px',
+                    padding: '0 12px',
                     borderRadius: '8px',
-                    backgroundColor: 'var(--bg-header)',
-                    border: '1px solid var(--border)',
-                    color: 'var(--text-primary)',
-                    fontSize: '12px',
-                    fontWeight: 500,
+                    border: '1px solid var(--accent-border)',
+                    backgroundColor: 'var(--accent-soft)',
+                    color: 'var(--accent)',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
                     cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    whiteSpace: 'nowrap',
                   }}
                 >
-                  Buat Link Baru
+                  Buat Link Webhook Baru
                 </button>
+                <a
+                  href="https://chat.affidev.com/dashboard/webhooks"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    fontSize: '12px',
+                    color: 'var(--text-secondary)',
+                    textDecoration: 'none',
+                  }}
+                >
+                  Tempel di Menu Webhooks <ExternalLink size={12} />
+                </a>
               </div>
-
-              {formData.smeeChannel && (
-                <div style={{ marginTop: '8px', display: 'flex', justifyContent: 'flex-end' }}>
-                  <button
-                    type="button"
-                    onClick={handleCopySmee}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--accent)',
-                      fontSize: '12px',
-                      fontWeight: 500,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      padding: 0,
-                    }}
-                  >
-                    {isCopied ? <Check size={13} /> : <Copy size={13} />}
-                    {isCopied ? 'Link berhasil disalin!' : 'Salin Link Webhook'}
-                  </button>
-                </div>
-              )}
             </div>
 
+            {/* Theme + Sound */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                gap: '10px',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    theme: prev.theme === 'dark' ? 'light' : 'dark',
+                  }))
+                }
+                style={{
+                  minHeight: '44px',
+                  padding: '0 12px',
+                  borderRadius: '10px',
+                  border: '1px solid var(--border)',
+                  backgroundColor: 'var(--bg-muted)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  cursor: 'pointer',
+                  fontSize: '13px',
+                  fontWeight: 500,
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  {formData.theme === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
+                  Tampilan
+                </span>
+                <span style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                  {formData.theme === 'dark' ? 'Gelap' : 'Terang'}
+                </span>
+              </button>
+
+              <label
+                style={{
+                  minHeight: '44px',
+                  padding: '0 12px',
+                  borderRadius: '10px',
+                  border: '1px solid var(--border)',
+                  backgroundColor: 'var(--bg-muted)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  cursor: 'pointer',
+                  fontSize: '13px',
+                  fontWeight: 500,
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  <Volume2 size={15} /> Suara Notifikasi
+                </span>
+                <input
+                  type="checkbox"
+                  checked={formData.enableSound}
+                  onChange={(e) => setFormData({ ...formData, enableSound: e.target.checked })}
+                  style={{ width: '17px', height: '17px', accentColor: 'var(--accent)' }}
+                />
+              </label>
+            </div>
+
+            {/* Security PIN Section */}
             <div
               style={{
                 padding: '14px',
-                backgroundColor: 'var(--bg-header)',
-                borderRadius: '8px',
-                marginBottom: '16px',
+                borderRadius: '12px',
                 border: '1px solid var(--border)',
+                backgroundColor: 'var(--bg-muted)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Lock size={16} color="var(--accent)" />
-                  <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                    Kunci Layar & PIN Keamanan
-                  </span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px', fontWeight: 600 }}>
+                  {formData.pinHash ? (
+                    <ShieldCheck size={16} color="var(--accent)" />
+                  ) : (
+                    <Lock size={16} color="var(--text-muted)" />
+                  )}
+                  Kunci Layar PIN Lokal
                 </div>
-                {formData.pinHash ? (
-                  <span
-                    style={{
-                      fontSize: '11px',
-                      color: 'var(--accent)',
-                      backgroundColor: 'rgba(0, 168, 132, 0.12)',
-                      padding: '2px 8px',
-                      borderRadius: '4px',
-                      fontWeight: 600,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                    }}
-                  >
-                    <ShieldCheck size={12} /> PIN Aktif
-                  </span>
-                ) : (
-                  <span
-                    style={{
-                      fontSize: '11px',
-                      color: 'var(--text-muted)',
-                      backgroundColor: 'rgba(255, 255, 255, 0.05)',
-                      padding: '2px 8px',
-                      borderRadius: '4px',
-                    }}
-                  >
-                    Belum Aktif
-                  </span>
-                )}
-              </div>
-
-              <p style={{ margin: '0 0 10px 0', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.4' }}>
-                Kunci tampilan obrolan dengan PIN saat meminjamkan laptop/smartphone kepada orang lain.
-              </p>
-
-              {pinSuccessMsg && (
-                <div
+                <span
                   style={{
-                    padding: '8px 10px',
-                    backgroundColor: 'rgba(0, 168, 132, 0.12)',
-                    border: '1px solid rgba(0, 168, 132, 0.25)',
-                    color: 'var(--accent)',
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    marginBottom: '10px',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    color: formData.pinHash ? 'var(--accent)' : 'var(--text-muted)',
                   }}
                 >
-                  {pinSuccessMsg}
-                </div>
+                  {formData.pinHash ? 'Aktif' : 'Nonaktif'}
+                </span>
+              </div>
+
+              {formData.pinHash ? (
+                <>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenPinDialog('change')}
+                      style={secondaryBtnStyle}
+                    >
+                      Ubah PIN
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenPinDialog('disable')}
+                      style={{ ...secondaryBtnStyle, color: 'var(--danger)' }}
+                    >
+                      Matikan PIN
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                    <span style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
+                      Kunci otomatis saat idle:
+                    </span>
+                    <select
+                      value={formData.autoLockMinutes ?? 5}
+                      onChange={(e) =>
+                        setFormData({ ...formData, autoLockMinutes: Number(e.target.value) })
+                      }
+                      style={{
+                        height: '36px',
+                        padding: '0 10px',
+                        borderRadius: '8px',
+                        border: '1px solid var(--border-strong)',
+                        backgroundColor: 'var(--bg-sidebar)',
+                        fontSize: '12.5px',
+                      }}
+                    >
+                      <option value={0}>Setiap refresh halaman</option>
+                      <option value={5}>Setelah 5 menit</option>
+                      <option value={15}>Setelah 15 menit</option>
+                      <option value={30}>Setelah 30 menit</option>
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleOpenPinDialog('setup')}
+                  style={secondaryBtnStyle}
+                >
+                  Aktifkan PIN Keamanan
+                </button>
               )}
 
               {pinDialogMode && (
                 <div
                   style={{
+                    marginTop: '4px',
                     padding: '12px',
-                    backgroundColor: 'var(--bg-input)',
-                    borderRadius: '8px',
-                    border: '1px solid var(--border)',
-                    marginBottom: '12px',
+                    borderRadius: '10px',
+                    backgroundColor: 'var(--bg-sidebar)',
+                    border: '1px solid var(--border-strong)',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: '10px',
+                    gap: '8px',
                   }}
                 >
-                  <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                    {pinDialogMode === 'setup' && 'Buat PIN Keamanan Baru (4-8 Angka)'}
-                    {pinDialogMode === 'change' && 'Ubah PIN Keamanan'}
-                    {pinDialogMode === 'disable' && 'Konfirmasi Nonaktifkan PIN'}
-                  </div>
-
-                  {pinError && (
-                    <div style={{ fontSize: '11px', color: 'var(--danger)' }}>
-                      {pinError}
-                    </div>
-                  )}
-
                   {(pinDialogMode === 'change' || pinDialogMode === 'disable') && (
-                    <div>
-                      <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
-                        PIN Saat Ini
-                      </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      placeholder="Masukkan PIN saat ini"
+                      value={oldPinInput}
+                      onChange={(e) => setOldPinInput(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                      style={inputStyle}
+                    />
+                  )}
+                  {(pinDialogMode === 'setup' || pinDialogMode === 'change') && (
+                    <>
                       <input
                         type="password"
                         inputMode="numeric"
-                        placeholder="Masukkan PIN saat ini"
-                        value={oldPinInput}
-                        onChange={(e) => setOldPinInput(e.target.value.replace(/\D/g, ''))}
-                        maxLength={8}
-                        style={{
-                          width: '100%',
-                          padding: '7px 10px',
-                          backgroundColor: 'var(--bg-header)',
-                          border: '1px solid var(--border)',
-                          borderRadius: '6px',
-                          color: 'var(--text-primary)',
-                          fontSize: '13px',
-                          outline: 'none',
-                          boxSizing: 'border-box',
-                        }}
+                        placeholder="PIN baru (4–8 digit angka)"
+                        value={newPinInput}
+                        onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                        style={inputStyle}
                       />
-                    </div>
-                  )}
-
-                  {(pinDialogMode === 'setup' || pinDialogMode === 'change') && (
-                    <>
-                      <div>
-                        <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
-                          PIN Baru (4-8 Digit Angka)
-                        </label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          placeholder="Contoh: 1234"
-                          value={newPinInput}
-                          onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
-                          maxLength={8}
-                          style={{
-                            width: '100%',
-                            padding: '7px 10px',
-                            backgroundColor: 'var(--bg-header)',
-                            border: '1px solid var(--border)',
-                            borderRadius: '6px',
-                            color: 'var(--text-primary)',
-                            fontSize: '13px',
-                            outline: 'none',
-                            boxSizing: 'border-box',
-                          }}
-                        />
-                      </div>
-                      <div>
-                        <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
-                          Ulangi PIN Baru
-                        </label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          placeholder="Konfirmasi PIN baru"
-                          value={confirmPinInput}
-                          onChange={(e) => setConfirmPinInput(e.target.value.replace(/\D/g, ''))}
-                          maxLength={8}
-                          style={{
-                            width: '100%',
-                            padding: '7px 10px',
-                            backgroundColor: 'var(--bg-header)',
-                            border: '1px solid var(--border)',
-                            borderRadius: '6px',
-                            color: 'var(--text-primary)',
-                            fontSize: '13px',
-                            outline: 'none',
-                            boxSizing: 'border-box',
-                          }}
-                        />
-                      </div>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        placeholder="Ulangi PIN baru"
+                        value={confirmPinInput}
+                        onChange={(e) =>
+                          setConfirmPinInput(e.target.value.replace(/\D/g, '').slice(0, 8))
+                        }
+                        style={inputStyle}
+                      />
                     </>
                   )}
-
-                  <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '4px' }}>
+                  {pinError && (
+                    <p style={{ fontSize: '12px', color: 'var(--danger)' }}>{pinError}</p>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                     <button
                       type="button"
                       onClick={() => setPinDialogMode(null)}
-                      style={{
-                        padding: '6px 12px',
-                        backgroundColor: 'transparent',
-                        border: '1px solid var(--border)',
-                        borderRadius: '6px',
-                        color: 'var(--text-muted)',
-                        fontSize: '11px',
-                        cursor: 'pointer',
-                      }}
+                      style={secondaryBtnStyle}
                     >
                       Batal
                     </button>
@@ -737,197 +686,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       onClick={handleApplyPinAction}
                       style={{
-                        padding: '6px 14px',
-                        backgroundColor: pinDialogMode === 'disable' ? 'var(--danger)' : 'var(--accent)',
+                        minHeight: '36px',
+                        padding: '0 14px',
+                        borderRadius: '8px',
                         border: 'none',
-                        borderRadius: '6px',
-                        color: '#FFFFFF',
-                        fontSize: '11px',
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {pinDialogMode === 'disable' ? 'Nonaktifkan' : 'Simpan PIN'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {!pinDialogMode && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  {formData.pinHash ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenPinDialog('change')}
-                        style={{
-                          padding: '6px 12px',
-                          backgroundColor: 'transparent',
-                          border: '1px solid var(--border)',
-                          borderRadius: '6px',
-                          color: 'var(--text-primary)',
-                          fontSize: '11px',
-                          fontWeight: 500,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Ubah PIN
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenPinDialog('disable')}
-                        style={{
-                          padding: '6px 12px',
-                          backgroundColor: 'transparent',
-                          border: '1px solid rgba(241, 92, 109, 0.3)',
-                          borderRadius: '6px',
-                          color: 'var(--danger)',
-                          fontSize: '11px',
-                          fontWeight: 500,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Nonaktifkan PIN
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleOpenPinDialog('setup')}
-                      style={{
-                        padding: '7px 14px',
                         backgroundColor: 'var(--accent)',
-                        border: 'none',
-                        borderRadius: '6px',
-                        color: '#FFFFFF',
-                        fontSize: '12px',
+                        color: '#ffffff',
+                        fontSize: '12.5px',
                         fontWeight: 600,
                         cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
                       }}
                     >
-                      <Lock size={13} />
-                      Pasang PIN Keamanan
+                      Terapkan
                     </button>
-                  )}
-                </div>
-              )}
-
-              {formData.pinHash && !pinDialogMode && (
-                <div style={{ marginTop: '12px', borderTop: '1px solid var(--border)', paddingTop: '10px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <label style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                      Kunci otomatis jika tidak aktif:
-                    </label>
-                    <select
-                      value={formData.autoLockMinutes ?? 5}
-                      onChange={(e) => setFormData({ ...formData, autoLockMinutes: Number(e.target.value) })}
-                      style={{
-                        padding: '5px 8px',
-                        backgroundColor: 'var(--bg-input)',
-                        border: '1px solid var(--border)',
-                        borderRadius: '6px',
-                        color: 'var(--text-primary)',
-                        fontSize: '12px',
-                        outline: 'none',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <option value={0}>Segera (saat reload/tutup tab)</option>
-                      <option value={1}>1 Menit</option>
-                      <option value={5}>5 Menit (Rekomendasi)</option>
-                      <option value={15}>15 Menit</option>
-                      <option value={60}>1 Jam</option>
-                    </select>
                   </div>
                 </div>
               )}
+            </div>
+
+            {/* Backup & Clear */}
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button type="button" onClick={handleExport} style={{ ...secondaryBtnStyle, flex: 1 }}>
+                <Download size={14} /> Cadangkan JSON
+              </button>
+              <button
+                type="button"
+                onClick={handleClearAllChats}
+                style={{ ...secondaryBtnStyle, flex: 1, color: 'var(--danger)' }}
+              >
+                <Trash2 size={14} /> Hapus Semua Chat
+              </button>
             </div>
 
             <div
               style={{
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '10px 12px',
-                backgroundColor: 'var(--bg-header)',
-                borderRadius: '8px',
-                marginBottom: '16px',
-                border: '1px solid var(--border)',
+                alignItems: 'flex-start',
+                gap: '8px',
+                fontSize: '12px',
+                color: 'var(--text-muted)',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Volume2 size={16} color="var(--text-secondary)" />
-                <span style={{ fontSize: '13px', color: 'var(--text-primary)' }}>Bunyikan nada saat ada pesan masuk</span>
-              </div>
-              <input
-                type="checkbox"
-                checked={formData.enableSound}
-                onChange={(e) => setFormData({ ...formData, enableSound: e.target.checked })}
-                style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: 'var(--accent)' }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={handleExport}
-                style={{
-                  flex: 1,
-                  padding: '8px',
-                  borderRadius: '6px',
-                  backgroundColor: 'transparent',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text-secondary)',
-                  fontSize: '12px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                }}
-              >
-                <Download size={13} />
-                Simpan Cadangan Chat (JSON)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (confirm('Hapus seluruh riwayat chat dari browser ini?')) {
-                    clearAllData();
-                    onClearChats();
-                  }
-                }}
-                style={{
-                  flex: 1,
-                  padding: '8px',
-                  borderRadius: '6px',
-                  backgroundColor: 'transparent',
-                  border: '1px solid var(--border)',
-                  color: 'var(--danger)',
-                  fontSize: '12px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                }}
-              >
-                <Trash2 size={13} />
-                Hapus Semua Riwayat
-              </button>
+              <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+              <span>
+                API Key, ID Sesi, dan riwayat chat hanya disimpan di LocalStorage browser perangkat ini.
+              </span>
             </div>
           </div>
 
+          {/* Footer */}
           <div
             style={{
               display: 'flex',
-              gap: '8px',
               justifyContent: 'flex-end',
+              gap: '10px',
               padding: '12px 18px',
-              backgroundColor: 'var(--bg-header)',
               borderTop: '1px solid var(--border)',
               flexShrink: 0,
             }}
@@ -936,12 +749,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               type="button"
               onClick={onClose}
               style={{
-                padding: '9px 16px',
+                minHeight: '42px',
+                padding: '0 16px',
+                borderRadius: '10px',
+                border: '1px solid var(--border-strong)',
                 backgroundColor: 'transparent',
-                border: '1px solid var(--border)',
-                borderRadius: '8px',
-                color: 'var(--text-secondary)',
-                fontSize: '13px',
+                fontSize: '13.5px',
+                fontWeight: 500,
                 cursor: 'pointer',
               }}
             >
@@ -950,12 +764,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button
               type="submit"
               style={{
-                padding: '9px 20px',
-                backgroundColor: 'var(--accent)',
+                minHeight: '42px',
+                padding: '0 18px',
+                borderRadius: '10px',
                 border: 'none',
-                borderRadius: '8px',
-                color: '#fff',
-                fontSize: '13px',
+                backgroundColor: 'var(--accent)',
+                color: '#ffffff',
+                fontSize: '13.5px',
                 fontWeight: 600,
                 cursor: 'pointer',
               }}
@@ -967,4 +782,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       </div>
     </div>
   );
+};
+
+const labelStyle: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  fontSize: '13px',
+  fontWeight: 500,
+  color: 'var(--text-primary)',
+  marginBottom: '6px',
+};
+
+const inputStyle: React.CSSProperties = {
+  width: '100%',
+  height: '42px',
+  padding: '0 12px',
+  borderRadius: '10px',
+  border: '1px solid var(--border-strong)',
+  backgroundColor: 'var(--bg-input)',
+  color: 'var(--text-primary)',
+  fontSize: '13.5px',
+  outline: 'none',
+};
+
+const secondaryBtnStyle: React.CSSProperties = {
+  minHeight: '38px',
+  padding: '0 12px',
+  borderRadius: '9px',
+  border: '1px solid var(--border-strong)',
+  backgroundColor: 'var(--bg-sidebar)',
+  color: 'var(--text-primary)',
+  fontSize: '12.5px',
+  fontWeight: 500,
+  cursor: 'pointer',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '6px',
 };

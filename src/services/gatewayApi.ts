@@ -1,5 +1,5 @@
-import type { AppSettings } from '../types';
-import { normalizePhoneNumber } from '../utils/phone';
+import type { AccountCheckInfo, AppSettings, GroupInfo } from '../types';
+import { isGroupJid, normalizePhoneNumber } from '../utils/phone';
 
 export interface SendMessageParams {
   to: string; // phone number or JID
@@ -13,38 +13,47 @@ export interface SendMessageResponse {
 }
 
 export class GatewayApiClient {
-  /**
-   * Cleans gateway URL removing trailing slashes
-   */
   private static sanitizeUrl(url?: string): string {
     return (url || 'https://chat.affidev.com').trim().replace(/\/+$/, '');
   }
 
+  private static buildHeaders(apiKey: string, withJson = false): Record<string, string> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${apiKey}`,
+      key: apiKey,
+      Accept: 'application/json',
+    };
+    if (withJson) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return headers;
+  }
+
   /**
-   * Test connection and validate API Key with AffiChat gateway
-   * Calls GET /api/key/check as documented in AffiChat API Docs
+   * Validate API Key with AffiChat gateway: GET /api/key/check
    */
-  static async testConnection(gatewayUrl: string, apiKey: string): Promise<{ success: boolean; message: string; data?: any }> {
+  static async testConnection(
+    gatewayUrl: string,
+    apiKey: string
+  ): Promise<{ success: boolean; message: string; data?: AccountCheckInfo }> {
     const baseUrl = this.sanitizeUrl(gatewayUrl);
     const cleanKey = (apiKey || '').trim();
 
     if (!cleanKey) {
-      return { success: false, message: 'API Key belum diisi. Silakan salin dari menu API Key di chat.affidev.com' };
+      return {
+        success: false,
+        message: 'API Key belum diisi. Silakan salin dari menu API Key di chat.affidev.com',
+      };
     }
 
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-      // Sesuai dokumentasi AffiChat & CORS allowed headers (Authorization, key, dan query ?key=)
       const targetUrl = `${baseUrl}/api/key/check?key=${encodeURIComponent(cleanKey)}`;
       const res = await fetch(targetUrl, {
         method: 'GET',
-        headers: {
-          'Authorization': `Bearer ${cleanKey}`,
-          'key': cleanKey,
-          'Accept': 'application/json',
-        },
+        headers: this.buildHeaders(cleanKey),
         signal: controller.signal,
       });
 
@@ -52,23 +61,24 @@ export class GatewayApiClient {
       const data = await res.json().catch(() => ({}));
 
       if (res.ok && data.status === true) {
-        const info = data.data;
-        const owner = info?.user?.name ? `${info.user.name}` : 'Aktif';
+        const info = data.data as AccountCheckInfo;
+        const owner = info?.user?.name || 'Aktif';
         const plan = info?.plan ? `Paket ${info.plan}` : '';
-        const sisa = info?.remainingMessages !== undefined ? `${info.remainingMessages} pesan` : '';
-        const details = [owner, plan, sisa ? `Sisa Kuota: ${sisa}` : ''].filter(Boolean).join(' • ');
+        const sisa =
+          info?.remainingMessages !== undefined ? `Sisa Kuota: ${info.remainingMessages} pesan` : '';
+        const details = [owner, plan, sisa].filter(Boolean).join(' • ');
 
         return {
           success: true,
-          message: `API Key Terverifikasi! (${details})`,
+          message: `API Key Terverifikasi (${details})`,
           data: info,
         };
-      } else {
-        return {
-          success: false,
-          message: data.message || `API Key tidak valid (HTTP ${res.status})`,
-        };
       }
+
+      return {
+        success: false,
+        message: data.message || `API Key tidak valid (HTTP ${res.status})`,
+      };
     } catch (err: any) {
       if (err.name === 'AbortError') {
         return { success: false, message: 'Timeout: Gateway tidak merespons dalam 8 detik' };
@@ -81,88 +91,56 @@ export class GatewayApiClient {
   }
 
   /**
-   * Send text message via AffiChat REST API
-   * Sesuai dokumentasi resmi AffiChat: POST /api/send-text
+   * POST /api/send-text
    */
-  static async sendTextMessage(settings: AppSettings, params: SendMessageParams): Promise<SendMessageResponse> {
+  static async sendTextMessage(
+    settings: AppSettings,
+    params: SendMessageParams
+  ): Promise<SendMessageResponse> {
     const baseUrl = this.sanitizeUrl(settings.gatewayUrl);
     const apiKey = (settings.apiKey || '').trim();
     const sessionId = (settings.sessionId || '').trim();
 
-    if (!apiKey) {
-      return { success: false, error: 'API Key belum diatur. Buka Pengaturan dan masukkan API Key akun AffiChat Anda.' };
-    }
-
-    if (!sessionId) {
-      return { success: false, error: 'ID Sesi WhatsApp belum diisi. Buka Pengaturan dan isi ID Sesi dari menu Perangkat di chat.affidev.com' };
-    }
+    if (!apiKey) return { success: false, error: 'API Key belum diatur di menu Pengaturan.' };
+    if (!sessionId) return { success: false, error: 'ID Sesi WhatsApp belum diatur di menu Pengaturan.' };
 
     const cleanTo = normalizePhoneNumber(params.to);
-    if (!cleanTo) {
-      return { success: false, error: 'Nomor tujuan tidak valid' };
-    }
+    if (!cleanTo) return { success: false, error: 'Nomor atau JID tujuan tidak valid' };
 
     try {
-      // Endpoint resmi: /api/send-text dengan query param ?key=
       const targetUrl = new URL(`${baseUrl}/api/send-text`);
       targetUrl.searchParams.set('key', apiKey);
 
-      // Hanya gunakan header yang diizinkan CORS server AffiChat (Content-Type, Authorization, key)
-      // DILARANG mengirim 'x-api-key' dari browser karena ditolak preflight CORS server
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`,
-        'key': apiKey,
-        'Accept': 'application/json',
-      };
-
-      // Payload JSON persis sesuai dokumentasi resmi AffiChat
-      const payload = {
-        sessionId: sessionId,
-        session: sessionId, // backward-compat support
-        to: cleanTo,
-        text: params.text,
-        is_group: cleanTo.includes('@g.us'),
-      };
-
       const res = await fetch(targetUrl.toString(), {
         method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
+        headers: this.buildHeaders(apiKey, true),
+        body: JSON.stringify({
+          sessionId,
+          session: sessionId,
+          to: cleanTo,
+          text: params.text,
+          is_group: isGroupJid(cleanTo),
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
-
       if (res.ok && (data.status === true || data.status === 'success' || data.success === true)) {
         return {
           success: true,
           messageId: data.data?.key?.id || data.data?.id || data.id || `msg_${Date.now()}`,
         };
-      } else {
-        const errorMsg = data.message || data.error || `HTTP ${res.status}: ${res.statusText}`;
-        // Jika sesi tidak ditemukan, berikan penjelasan yang ramah
-        if (res.status === 403 || res.status === 404 || errorMsg.includes('tidak ditemukan')) {
-          return {
-            success: false,
-            error: `${errorMsg}. Pastikan ID Sesi di menu Pengaturan sama persis dengan yang ada di menu Perangkat di dashboard chat.affidev.com.`,
-          };
-        }
-        return {
-          success: false,
-          error: errorMsg,
-        };
       }
-    } catch (err: any) {
       return {
         success: false,
-        error: `Gagal mengirim pesan: ${err.message || 'Cek koneksi internet'}`,
+        error: data.message || data.error || `HTTP ${res.status}: ${res.statusText}`,
       };
+    } catch (err: any) {
+      return { success: false, error: `Gagal mengirim pesan: ${err.message || 'Cek koneksi'}` };
     }
   }
 
   /**
-   * Send image message via AffiChat REST API
-   * Sesuai dokumentasi resmi AffiChat: POST /api/send-image
+   * POST /api/send-image
    */
   static async sendImageMessage(
     settings: AppSettings,
@@ -172,69 +150,97 @@ export class GatewayApiClient {
     const apiKey = (settings.apiKey || '').trim();
     const sessionId = (settings.sessionId || '').trim();
 
-    if (!apiKey) {
-      return { success: false, error: 'API Key belum diatur di menu Pengaturan.' };
-    }
-    if (!sessionId) {
-      return { success: false, error: 'ID Sesi WhatsApp belum diatur di menu Pengaturan.' };
-    }
+    if (!apiKey) return { success: false, error: 'API Key belum diatur di menu Pengaturan.' };
+    if (!sessionId) return { success: false, error: 'ID Sesi WhatsApp belum diatur di menu Pengaturan.' };
 
     const cleanTo = normalizePhoneNumber(params.to);
-    if (!cleanTo) {
-      return { success: false, error: 'Nomor tujuan tidak valid' };
-    }
+    if (!cleanTo) return { success: false, error: 'Nomor atau JID tujuan tidak valid' };
 
     try {
       const targetUrl = new URL(`${baseUrl}/api/send-image`);
       targetUrl.searchParams.set('key', apiKey);
 
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`,
-        'key': apiKey,
-        'Accept': 'application/json',
-      };
-
-      const payload = {
-        sessionId: sessionId,
-        session: sessionId,
-        to: cleanTo,
-        image: params.image,
-        caption: params.caption || '',
-        is_group: cleanTo.includes('@g.us'),
-      };
-
       const res = await fetch(targetUrl.toString(), {
         method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
+        headers: this.buildHeaders(apiKey, true),
+        body: JSON.stringify({
+          sessionId,
+          session: sessionId,
+          to: cleanTo,
+          image: params.image,
+          caption: params.caption || '',
+          is_group: isGroupJid(cleanTo),
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
-
       if (res.ok && (data.status === true || data.status === 'success' || data.success === true)) {
         return {
           success: true,
           messageId: data.data?.key?.id || data.data?.id || data.id || `msg_${Date.now()}`,
         };
-      } else {
-        const errorMsg = data.message || data.error || `HTTP ${res.status}: ${res.statusText}`;
-        return {
-          success: false,
-          error: errorMsg,
-        };
       }
-    } catch (err: any) {
       return {
         success: false,
-        error: `Gagal mengirim gambar: ${err.message || 'Cek koneksi internet'}`,
+        error: data.message || data.error || `HTTP ${res.status}: ${res.statusText}`,
       };
+    } catch (err: any) {
+      return { success: false, error: `Gagal mengirim gambar: ${err.message || 'Cek koneksi'}` };
     }
   }
 
   /**
-   * Send document message via AffiChat REST API
-   * Sesuai dokumentasi resmi AffiChat: POST /api/send-document
+   * POST /api/send-video
+   */
+  static async sendVideoMessage(
+    settings: AppSettings,
+    params: { to: string; video: string; caption?: string }
+  ): Promise<SendMessageResponse> {
+    const baseUrl = this.sanitizeUrl(settings.gatewayUrl);
+    const apiKey = (settings.apiKey || '').trim();
+    const sessionId = (settings.sessionId || '').trim();
+
+    if (!apiKey) return { success: false, error: 'API Key belum diatur di menu Pengaturan.' };
+    if (!sessionId) return { success: false, error: 'ID Sesi WhatsApp belum diatur di menu Pengaturan.' };
+
+    const cleanTo = normalizePhoneNumber(params.to);
+    if (!cleanTo) return { success: false, error: 'Nomor atau JID tujuan tidak valid' };
+
+    try {
+      const targetUrl = new URL(`${baseUrl}/api/send-video`);
+      targetUrl.searchParams.set('key', apiKey);
+
+      const res = await fetch(targetUrl.toString(), {
+        method: 'POST',
+        headers: this.buildHeaders(apiKey, true),
+        body: JSON.stringify({
+          sessionId,
+          session: sessionId,
+          to: cleanTo,
+          video: params.video,
+          caption: params.caption || '',
+          is_group: isGroupJid(cleanTo),
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && (data.status === true || data.status === 'success' || data.success === true)) {
+        return {
+          success: true,
+          messageId: data.data?.key?.id || data.data?.id || data.id || `msg_${Date.now()}`,
+        };
+      }
+      return {
+        success: false,
+        error: data.message || data.error || `HTTP ${res.status}: ${res.statusText}`,
+      };
+    } catch (err: any) {
+      return { success: false, error: `Gagal mengirim video: ${err.message || 'Cek koneksi'}` };
+    }
+  }
+
+  /**
+   * POST /api/send-document
    */
   static async sendDocumentMessage(
     settings: AppSettings,
@@ -244,70 +250,48 @@ export class GatewayApiClient {
     const apiKey = (settings.apiKey || '').trim();
     const sessionId = (settings.sessionId || '').trim();
 
-    if (!apiKey) {
-      return { success: false, error: 'API Key belum diatur di menu Pengaturan.' };
-    }
-    if (!sessionId) {
-      return { success: false, error: 'ID Sesi WhatsApp belum diatur di menu Pengaturan.' };
-    }
+    if (!apiKey) return { success: false, error: 'API Key belum diatur di menu Pengaturan.' };
+    if (!sessionId) return { success: false, error: 'ID Sesi WhatsApp belum diatur di menu Pengaturan.' };
 
     const cleanTo = normalizePhoneNumber(params.to);
-    if (!cleanTo) {
-      return { success: false, error: 'Nomor tujuan tidak valid' };
-    }
+    if (!cleanTo) return { success: false, error: 'Nomor atau JID tujuan tidak valid' };
 
     try {
       const targetUrl = new URL(`${baseUrl}/api/send-document`);
       targetUrl.searchParams.set('key', apiKey);
 
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`,
-        'key': apiKey,
-        'Accept': 'application/json',
-      };
-
-      const payload = {
-        sessionId: sessionId,
-        session: sessionId,
-        to: cleanTo,
-        document: params.document,
-        filename: params.filename,
-        caption: params.caption || '',
-        is_group: cleanTo.includes('@g.us'),
-      };
-
       const res = await fetch(targetUrl.toString(), {
         method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
+        headers: this.buildHeaders(apiKey, true),
+        body: JSON.stringify({
+          sessionId,
+          session: sessionId,
+          to: cleanTo,
+          document: params.document,
+          filename: params.filename,
+          caption: params.caption || '',
+          is_group: isGroupJid(cleanTo),
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
-
       if (res.ok && (data.status === true || data.status === 'success' || data.success === true)) {
         return {
           success: true,
           messageId: data.data?.key?.id || data.data?.id || data.id || `msg_${Date.now()}`,
         };
-      } else {
-        const errorMsg = data.message || data.error || `HTTP ${res.status}: ${res.statusText}`;
-        return {
-          success: false,
-          error: errorMsg,
-        };
       }
-    } catch (err: any) {
       return {
         success: false,
-        error: `Gagal mengirim dokumen: ${err.message || 'Cek koneksi internet'}`,
+        error: data.message || data.error || `HTTP ${res.status}: ${res.statusText}`,
       };
+    } catch (err: any) {
+      return { success: false, error: `Gagal mengirim dokumen: ${err.message || 'Cek koneksi'}` };
     }
   }
 
   /**
-   * Delete / Revoke message via AffiChat REST API
-   * Sesuai dokumentasi resmi AffiChat: POST /api/send-revoke (atau alias POST /api/delete-message)
+   * POST /api/send-revoke
    */
   static async deleteMessage(
     settings: AppSettings,
@@ -317,59 +301,145 @@ export class GatewayApiClient {
     const apiKey = (settings.apiKey || '').trim();
     const sessionId = (settings.sessionId || '').trim();
 
-    if (!apiKey) {
-      return { success: false, error: 'API Key belum diatur di menu Pengaturan.' };
-    }
-    if (!sessionId) {
-      return { success: false, error: 'ID Sesi WhatsApp belum diatur di menu Pengaturan.' };
-    }
+    if (!apiKey) return { success: false, error: 'API Key belum diatur di menu Pengaturan.' };
+    if (!sessionId) return { success: false, error: 'ID Sesi WhatsApp belum diatur di menu Pengaturan.' };
 
     const cleanTo = normalizePhoneNumber(params.to);
-    if (!cleanTo) {
-      return { success: false, error: 'Nomor tujuan tidak valid' };
-    }
+    if (!cleanTo) return { success: false, error: 'Nomor atau JID tujuan tidak valid' };
 
     try {
       const targetUrl = new URL(`${baseUrl}/api/send-revoke`);
       targetUrl.searchParams.set('key', apiKey);
 
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`,
-        'key': apiKey,
-        'Accept': 'application/json',
-      };
-
-      const payload = {
-        sessionId: sessionId,
-        session: sessionId,
-        to: cleanTo,
-        messageId: params.messageId,
-        message_id: params.messageId,
-        fromMe: true,
-        is_group: cleanTo.includes('@g.us'),
-      };
-
       const res = await fetch(targetUrl.toString(), {
         method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
+        headers: this.buildHeaders(apiKey, true),
+        body: JSON.stringify({
+          sessionId,
+          session: sessionId,
+          to: cleanTo,
+          messageId: params.messageId,
+          message_id: params.messageId,
+          fromMe: true,
+          is_group: isGroupJid(cleanTo),
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
-
       if (res.ok && (data.status === true || data.status === 'success' || data.success === true)) {
         return { success: true };
-      } else {
-        const errorMsg = data.message || data.error || `HTTP ${res.status}: ${res.statusText}`;
-        return { success: false, error: errorMsg };
       }
-    } catch (err: any) {
       return {
         success: false,
-        error: `Gagal menghapus pesan: ${err.message || 'Cek koneksi internet'}`,
+        error: data.message || data.error || `HTTP ${res.status}: ${res.statusText}`,
       };
+    } catch (err: any) {
+      return { success: false, error: `Gagal menghapus pesan: ${err.message || 'Cek koneksi'}` };
+    }
+  }
+
+  /**
+   * On-demand: Check whether a phone number is registered on WhatsApp (consumes 1 quota).
+   * Calls GET /api/profile?sessionId=...&phoneNumber=...
+   */
+  static async checkProfile(
+    settings: AppSettings,
+    phoneNumber: string
+  ): Promise<{ success: boolean; exists?: boolean; error?: string }> {
+    const baseUrl = this.sanitizeUrl(settings.gatewayUrl);
+    const apiKey = (settings.apiKey || '').trim();
+    const sessionId = (settings.sessionId || '').trim();
+
+    if (!apiKey || !sessionId) {
+      return { success: false, error: 'API Key dan ID Sesi wajib diatur terlebih dahulu.' };
+    }
+
+    try {
+      const targetUrl = new URL(`${baseUrl}/api/profile`);
+      targetUrl.searchParams.set('key', apiKey);
+      targetUrl.searchParams.set('sessionId', sessionId);
+      targetUrl.searchParams.set('phoneNumber', normalizePhoneNumber(phoneNumber));
+
+      const res = await fetch(targetUrl.toString(), {
+        method: 'GET',
+        headers: this.buildHeaders(apiKey),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === true) {
+        return { success: true, exists: Boolean(data.data?.exists) };
+      }
+      return { success: false, error: data.message || `HTTP ${res.status}` };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Gagal memeriksa nomor' };
+    }
+  }
+
+  /**
+   * On-demand: Fetch all joined groups for active session (consumes 1 quota).
+   * Calls GET /api/groups?sessionId=...
+   */
+  static async getGroups(
+    settings: AppSettings
+  ): Promise<{ success: boolean; groups?: GroupInfo[]; error?: string }> {
+    const baseUrl = this.sanitizeUrl(settings.gatewayUrl);
+    const apiKey = (settings.apiKey || '').trim();
+    const sessionId = (settings.sessionId || '').trim();
+
+    if (!apiKey || !sessionId) {
+      return { success: false, error: 'API Key dan ID Sesi wajib diatur terlebih dahulu.' };
+    }
+
+    try {
+      const targetUrl = new URL(`${baseUrl}/api/groups`);
+      targetUrl.searchParams.set('key', apiKey);
+      targetUrl.searchParams.set('sessionId', sessionId);
+
+      const res = await fetch(targetUrl.toString(), {
+        method: 'GET',
+        headers: this.buildHeaders(apiKey),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === true && Array.isArray(data.data)) {
+        return { success: true, groups: data.data as GroupInfo[] };
+      }
+      return { success: false, error: data.message || `HTTP ${res.status}` };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Gagal memuat daftar grup' };
+    }
+  }
+
+  /**
+   * On-demand: Fetch single group metadata + participants (consumes 1 quota).
+   * Calls GET /api/group/:jid?sessionId=...
+   */
+  static async getGroupInfo(
+    settings: AppSettings,
+    groupJid: string
+  ): Promise<{ success: boolean; group?: GroupInfo; error?: string }> {
+    const baseUrl = this.sanitizeUrl(settings.gatewayUrl);
+    const apiKey = (settings.apiKey || '').trim();
+    const sessionId = (settings.sessionId || '').trim();
+
+    if (!apiKey || !sessionId) {
+      return { success: false, error: 'API Key dan ID Sesi wajib diatur terlebih dahulu.' };
+    }
+
+    try {
+      const targetUrl = new URL(`${baseUrl}/api/group/${encodeURIComponent(groupJid)}`);
+      targetUrl.searchParams.set('key', apiKey);
+      targetUrl.searchParams.set('sessionId', sessionId);
+
+      const res = await fetch(targetUrl.toString(), {
+        method: 'GET',
+        headers: this.buildHeaders(apiKey),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === true && data.data) {
+        return { success: true, group: data.data as GroupInfo };
+      }
+      return { success: false, error: data.message || `HTTP ${res.status}` };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Gagal memuat detail grup' };
     }
   }
 }
-

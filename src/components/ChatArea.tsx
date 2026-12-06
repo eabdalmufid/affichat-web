@@ -1,1431 +1,1351 @@
-import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Send,
   Check,
   CheckCheck,
-  Clock,
-  AlertCircle,
-  Phone,
-  Download,
-  ExternalLink,
-  FileText,
-  Music,
-  X,
-  Paperclip,
-  Image as ImageIcon,
-  Loader2,
   ChevronDown,
+  CircleAlert,
+  Clock,
+  Copy,
+  CornerUpLeft,
+  Download,
+  FileText,
+  Info,
+  Loader2,
+  MoreVertical,
+  Music,
+  Paperclip,
+  Pin,
+  SendHorizontal,
   Trash2,
+  Video as VideoIcon,
+  X,
+  BellOff,
+  Bell,
+  Archive,
+  ArchiveRestore,
 } from 'lucide-react';
-import type { Chat, Message } from '../types';
-import { formatPhoneDisplay } from '../utils/phone';
-import { resolveMediaUrl, extractFilename } from '../utils/media';
+import type { AppSettings, Chat, Message, MessageQuote } from '../types';
+import { formatPhoneDisplay, isGroupJid, isLidJid } from '../utils/phone';
+import { extractFilename, resolveMediaUrl } from '../utils/media';
+import { ChatAvatar } from './ChatAvatar';
 import { MediaImage } from './MediaImage';
+import { WaText, waInline } from './WaText';
+import { ChatInfoDrawer } from './ChatInfoDrawer';
+import { useUi } from './ToastProvider';
 
 interface ChatAreaProps {
   chat: Chat;
   messages: Message[];
-  onSendMessage: (text: string) => Promise<{ success: boolean; error?: string }>;
-  onSendImage: (dataUrl: string, caption?: string) => Promise<{ success: boolean; error?: string }>;
-  onSendDocument: (dataUrl: string, filename: string, caption?: string) => Promise<{ success: boolean; error?: string }>;
-  onDeleteMessage?: (messageId: string, mode: 'forEveryone' | 'forMe') => Promise<{ success: boolean; error?: string }>;
-  onBackMobile: () => void;
+  settings: AppSettings;
   isSending: boolean;
-  gatewayUrl?: string;
-  apiKey?: string;
+  onSendMessage: (text: string, quoted?: MessageQuote) => Promise<{ success: boolean; error?: string }>;
+  onSendImage: (
+    dataUrl: string,
+    caption?: string,
+    quoted?: MessageQuote
+  ) => Promise<{ success: boolean; error?: string }>;
+  onSendVideo: (
+    dataUrl: string,
+    caption?: string,
+    quoted?: MessageQuote
+  ) => Promise<{ success: boolean; error?: string }>;
+  onSendDocument: (
+    dataUrl: string,
+    filename: string,
+    caption?: string,
+    quoted?: MessageQuote
+  ) => Promise<{ success: boolean; error?: string }>;
+  onDeleteMessage: (
+    messageId: string,
+    mode: 'forEveryone' | 'forMe'
+  ) => Promise<{ success: boolean; error?: string }>;
+  onBackMobile: () => void;
+  onTogglePin: (chatId: string) => void;
+  onToggleMute: (chatId: string) => void;
+  onToggleArchive: (chatId: string) => void;
+  onClearChat: (chatId: string) => void;
+  onDeleteChat: (chatId: string) => void;
+  onOpenDirectChat: (phoneOrJid: string, name?: string) => void;
 }
 
-interface PendingMedia {
-  file: File;
-  type: 'image' | 'document';
+interface PendingAttachment {
+  kind: 'image' | 'video' | 'document';
   dataUrl: string;
   filename: string;
-  sizeFormatted: string;
+  size: number;
+  previewUrl?: string;
 }
+
+const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
+
+function dayStart(d: Date): number {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+function dayLabel(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const diffDays = Math.round((dayStart(now) - dayStart(d)) / 86_400_000);
+  if (diffDays === 0) return 'Hari ini';
+  if (diffDays === 1) return 'Kemarin';
+  return d.toLocaleDateString('id-ID', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'short',
+    year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+  });
+}
+
+function clockLabel(ts: number): string {
+  return new Date(ts).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function previewLabel(m: Message): string {
+  if (m.revoked) return 'Pesan dihapus';
+  if (m.text && !m.text.startsWith('[')) return m.text;
+  if (m.media?.image) return '📷 Foto';
+  if (m.media?.video) return '🎥 Video';
+  if (m.media?.audio) return '🎤 Audio';
+  if (m.media?.document) return `📄 ${m.media.filename || 'Dokumen'}`;
+  if (m.media?.sticker) return 'Stiker';
+  return m.text || 'Pesan';
+}
+
+const Ticks: React.FC<{ status: Message['status'] }> = ({ status }) => {
+  if (status === 'read') return <CheckCheck size={14} color="var(--sky)" aria-label="Dibaca" />;
+  if (status === 'delivered')
+    return <CheckCheck size={14} color="var(--text-muted)" aria-label="Terkirim ke perangkat" />;
+  if (status === 'sent') return <Check size={14} color="var(--text-muted)" aria-label="Terkirim" />;
+  if (status === 'failed')
+    return <CircleAlert size={14} color="var(--danger)" aria-label="Gagal" />;
+  return <Clock size={12} color="var(--text-muted)" aria-label="Mengirim" />;
+};
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
   chat,
   messages,
+  settings,
+  isSending,
   onSendMessage,
   onSendImage,
+  onSendVideo,
   onSendDocument,
   onDeleteMessage,
   onBackMobile,
-  isSending,
-  gatewayUrl,
-  apiKey,
+  onTogglePin,
+  onToggleMute,
+  onToggleArchive,
+  onClearChat,
+  onDeleteChat,
+  onOpenDirectChat,
 }) => {
-  const [inputText, setInputText] = useState('');
-  const [sendError, setSendError] = useState<string | null>(null);
+  const { showToast, confirm } = useUi();
+
+  const [text, setText] = useState('');
+  const [replyDraft, setReplyDraft] = useState<Message | null>(null);
+  const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [activeMsgMenuId, setActiveMsgMenuId] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
-  const [deleteTargetMessage, setDeleteTargetMessage] = useState<Message | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
-  const [isAttachMenuOpen, setIsAttachMenuOpen] = useState(false);
-  const [pendingMedia, setPendingMedia] = useState<PendingMedia | null>(null);
-  const [mediaCaption, setMediaCaption] = useState('');
-  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
+  const filePickerRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const headerMenuRef = useRef<HTMLDivElement>(null);
 
-  const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const messagesContentRef = useRef<HTMLDivElement>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const docInputRef = useRef<HTMLInputElement>(null);
-  const attachMenuRef = useRef<HTMLDivElement>(null);
+  const group = Boolean(chat.isGroup || isGroupJid(chat.id));
+  const lid = isLidJid(chat.id);
+  const displayName = chat.name || formatPhoneDisplay(chat.phone || chat.id);
+  const phoneDisplay = formatPhoneDisplay(chat.phone || chat.id);
 
-  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
-  const userScrolledUpRef = useRef<boolean>(false);
+  const subtitle = useMemo(() => {
+    if (group) return 'Grup · ketuk untuk info';
+    if (lid) return 'Nomor disembunyikan (LID)';
+    if (chat.name && chat.name !== phoneDisplay) return phoneDisplay;
+    return `Sesi: ${settings.sessionId || 'default'}`;
+  }, [group, lid, chat.name, phoneDisplay, settings.sessionId]);
 
-  // Instantly pin to bottom without any visible animation
-  const jumpToBottom = () => {
-    if (messagesContainerRef.current) {
-      messagesContainerRef.current.scrollTop = messagesContainerRef.current.scrollHeight;
-    }
-  };
+  useEffect(() => {
+    pinnedToBottomRef.current = true;
+  }, [chat.id]);
 
-  // Smooth scroll down (when clicking floating button or sending while near bottom)
-  const smoothScrollToBottom = () => {
-    userScrolledUpRef.current = false;
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
+  // Close menus on outside click
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (!target.closest('[data-msg-menu="true"]')) {
+        setActiveMsgMenuId(null);
+      }
+      if (headerMenuRef.current && !headerMenuRef.current.contains(target)) {
+        setHeaderMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
 
-  // When switching chats, reset scroll flag and jump to bottom instantly before paint
+  // Auto-resize composer textarea cleanly
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+  }, [text]);
+
+  // Pin scroll to bottom when new messages arrive unless user scrolled up
+  const lastMsgId = messages.at(-1)?.id;
   useLayoutEffect(() => {
-    userScrolledUpRef.current = false;
-    jumpToBottom();
-  }, [chat.id]);
-
-  // Robust ResizeObserver: keeps view anchored to the bottom whenever messages mount or media loads
-  useEffect(() => {
-    const contentEl = messagesContentRef.current;
-    if (!contentEl) return;
-
-    jumpToBottom();
-
-    const observer = new ResizeObserver(() => {
-      if (!userScrolledUpRef.current) {
-        jumpToBottom();
-      }
-    });
-
-    observer.observe(contentEl);
-
-    // Staggered layout updates for images or external fonts
-    const t1 = setTimeout(jumpToBottom, 30);
-    const t2 = setTimeout(jumpToBottom, 100);
-    const t3 = setTimeout(jumpToBottom, 250);
-
-    return () => {
-      observer.disconnect();
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
-    };
-  }, [chat.id, messages.length]);
-
-  const handleScroll = () => {
-    const container = messagesContainerRef.current;
-    if (!container) return;
-    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    setShowScrollBottomBtn(distanceFromBottom > 200);
-    // If user scrolled up by more than 120px, remember they are reading history
-    if (distanceFromBottom > 120) {
-      userScrolledUpRef.current = true;
-    } else {
-      userScrolledUpRef.current = false;
+    const el = scrollerRef.current;
+    if (el && pinnedToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
     }
+  }, [chat.id, lastMsgId, messages.length, replyDraft, attachment]);
+
+  const scrollToBottom = (smooth = true) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    pinnedToBottomRef.current = true;
+    setShowScrollBottom(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   };
 
-  useEffect(() => {
-    inputRef.current?.focus();
-    setSendError(null);
-    setIsAttachMenuOpen(false);
-    setPendingMedia(null);
-  }, [chat.id]);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (attachMenuRef.current && !attachMenuRef.current.contains(e.target as Node)) {
-        setIsAttachMenuOpen(false);
-      }
-    };
-    if (isAttachMenuOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [isAttachMenuOpen]);
-
-  const formatFileSize = (bytes: number): string => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  };
-
-  const processSelectedFile = (file: File, type: 'image' | 'document') => {
-    if (file.size > 50 * 1024 * 1024) {
-      setSendError('Ukuran berkas melebihi batas maksimal 50MB.');
+  const jumpToMessage = (id: string) => {
+    const el = document.getElementById(`msg-${id}`);
+    if (!el) {
+      showToast('Pesan yang dikutip tidak ditemukan dalam riwayat saat ini', 'info');
       return;
     }
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.remove('msg-highlight');
+    void el.offsetWidth;
+    el.classList.add('msg-highlight');
+  };
+
+  const attachFile = (file: File | null | undefined) => {
+    if (!file) return;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      showToast(`Ukuran "${file.name}" melebihi batas 16 MB`, 'error');
+      return;
+    }
+    const kind: PendingAttachment['kind'] = file.type.startsWith('image/')
+      ? 'image'
+      : file.type.startsWith('video/')
+        ? 'video'
+        : 'document';
 
     const reader = new FileReader();
-    reader.onload = (e) => {
-      const dataUrl = e.target?.result as string;
-      if (dataUrl) {
-        setPendingMedia({
-          file,
-          type,
-          dataUrl,
-          filename: file.name,
-          sizeFormatted: formatFileSize(file.size),
-        });
-        setMediaCaption('');
-        setIsAttachMenuOpen(false);
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      if (!dataUrl) {
+        showToast('Gagal membaca berkas', 'error');
+        return;
       }
-    };
-    reader.onerror = () => {
-      setSendError('Gagal membaca berkas yang dipilih.');
+      setAttachment({
+        kind,
+        dataUrl,
+        filename: file.name || 'lampiran',
+        size: file.size,
+        previewUrl: kind !== 'document' ? dataUrl : undefined,
+      });
     };
     reader.readAsDataURL(file);
   };
 
-  const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      processSelectedFile(file, 'image');
-    }
-    e.target.value = '';
-  };
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isSending) return;
 
-  const handleDocFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      processSelectedFile(file, 'document');
-    }
-    e.target.value = '';
-  };
+    const trimmed = text.trim();
+    if (!trimmed && !attachment) return;
 
-  const handlePaste = (e: React.ClipboardEvent) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (item && item.type.indexOf('image') !== -1) {
-        e.preventDefault();
-        const file = item.getAsFile();
-        if (file) {
-          processSelectedFile(file, 'image');
+    const quoted: MessageQuote | undefined = replyDraft
+      ? {
+          id: replyDraft.id,
+          fromMe: replyDraft.fromMe,
+          sender: replyDraft.fromMe ? 'Anda' : replyDraft.senderName || displayName,
+          preview: previewLabel(replyDraft),
         }
-        return;
+      : undefined;
+
+    pinnedToBottomRef.current = true;
+
+    if (attachment) {
+      const currentAtt = attachment;
+      setAttachment(null);
+      setText('');
+      setReplyDraft(null);
+
+      let res: { success: boolean; error?: string };
+      if (currentAtt.kind === 'image') {
+        res = await onSendImage(currentAtt.dataUrl, trimmed, quoted);
+      } else if (currentAtt.kind === 'video') {
+        res = await onSendVideo(currentAtt.dataUrl, trimmed, quoted);
+      } else {
+        res = await onSendDocument(currentAtt.dataUrl, currentAtt.filename, trimmed, quoted);
       }
+
+      if (!res.success) {
+        showToast(res.error || 'Gagal mengirim lampiran', 'error');
+      }
+      return;
     }
-  };
 
-  const handleSend = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const text = inputText.trim();
-    if (!text || isSending) return;
-
-    setSendError(null);
-    setInputText('');
-
-    const res = await onSendMessage(text);
+    setText('');
+    setReplyDraft(null);
+    const res = await onSendMessage(trimmed, quoted);
     if (!res.success) {
-      setSendError(res.error || 'Pesan belum terkirim. Pastikan API Key di Pengaturan sudah terisi dan WhatsApp Anda terhubung.');
-      setInputText(text);
+      showToast(res.error || 'Gagal mengirim pesan', 'error');
     }
   };
 
-  const handleSendPendingMedia = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!pendingMedia || isUploadingMedia) return;
-
-    setIsUploadingMedia(true);
-    setSendError(null);
-
-    const caption = mediaCaption.trim();
-    let res: { success: boolean; error?: string };
-
-    if (pendingMedia.type === 'image') {
-      res = await onSendImage(pendingMedia.dataUrl, caption);
+  const handleDelete = async (m: Message) => {
+    setActiveMsgMenuId(null);
+    if (m.fromMe && !m.revoked && m.status !== 'failed') {
+      const ok = await confirm({
+        title: 'Tarik Pesan untuk Semua Orang?',
+        message: 'Pesan akan ditarik dari obrolan WhatsApp penerima dan pengirim.',
+        confirmText: 'Tarik Pesan',
+        destructive: true,
+      });
+      if (!ok) return;
+      const res = await onDeleteMessage(m.id, 'forEveryone');
+      if (!res.success) {
+        showToast(res.error || 'Gagal menarik pesan dari server', 'error');
+      } else {
+        showToast('Pesan berhasil ditarik', 'success');
+      }
     } else {
-      res = await onSendDocument(pendingMedia.dataUrl, pendingMedia.filename, caption);
-    }
-
-    setIsUploadingMedia(false);
-
-    if (res.success) {
-      setPendingMedia(null);
-      setMediaCaption('');
-    } else {
-      setSendError(res.error || 'Gagal mengirim berkas media.');
+      await onDeleteMessage(m.id, 'forMe');
+      showToast('Pesan dihapus dari browser', 'info');
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
+  const handleCopyMessage = async (m: Message) => {
+    setActiveMsgMenuId(null);
+    try {
+      await navigator.clipboard.writeText(m.text);
+      showToast('Teks pesan disalin', 'success');
+    } catch {
+      showToast('Gagal menyalin teks', 'error');
     }
   };
 
-  const formatMessageTime = (ts: number) => {
-    const d = new Date(ts);
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  };
-
-  const renderStatusIcon = (status: Message['status']) => {
-    switch (status) {
-      case 'pending':
-        return <Clock size={12} color="var(--text-muted)" />;
-      case 'sent':
-        return <Check size={14} color="var(--text-secondary)" />;
-      case 'delivered':
-        return <CheckCheck size={14} color="var(--text-secondary)" />;
-      case 'read':
-        return <CheckCheck size={14} color="var(--blue-tick)" />;
-      case 'failed':
-        return <AlertCircle size={13} color="var(--danger)" />;
-      default:
-        return null;
+  const handleHeaderClear = async () => {
+    setHeaderMenuOpen(false);
+    const ok = await confirm({
+      title: 'Kosongkan Riwayat Pesan?',
+      message: `Seluruh isi pesan pada "${displayName}" di browser ini akan dihapus.`,
+      confirmText: 'Kosongkan',
+      destructive: true,
+    });
+    if (ok) {
+      onClearChat(chat.id);
+      showToast('Isi pesan dikosongkan', 'success');
     }
   };
 
-  const initials = (chat.name || chat.phone).slice(0, 2).toUpperCase();
+  const handleHeaderDelete = async () => {
+    setHeaderMenuOpen(false);
+    const ok = await confirm({
+      title: 'Hapus Percakapan?',
+      message: `Percakapan "${displayName}" akan dihapus dari daftar Inbox di browser ini.`,
+      confirmText: 'Hapus Chat',
+      destructive: true,
+    });
+    if (ok) {
+      onDeleteChat(chat.id);
+      showToast('Percakapan dihapus', 'success');
+    }
+  };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', position: 'relative' }}>
-      <input
-        ref={imageInputRef}
-        type="file"
-        accept="image/*"
-        style={{ display: 'none' }}
-        onChange={handleImageFileChange}
-      />
-      <input
-        ref={docInputRef}
-        type="file"
-        accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,.txt,application/pdf"
-        style={{ display: 'none' }}
-        onChange={handleDocFileChange}
-      />
+    <div
+      style={{
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        flex: 1,
+        minHeight: 0,
+        minWidth: 0,
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        const dropped = e.dataTransfer.files?.[0];
+        if (dropped) attachFile(dropped);
+      }}
+    >
+      {/* Drag & Drop File Overlay matching wa-gateway */}
+      {dragging && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: '10px',
+            zIndex: 40,
+            borderRadius: '14px',
+            border: '2px dashed var(--accent)',
+            backgroundColor: 'var(--bg-sidebar)',
+            opacity: 0.94,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '14px',
+            fontWeight: 600,
+            color: 'var(--accent)',
+            pointerEvents: 'none',
+          }}
+        >
+          Lepaskan file untuk melampirkan
+        </div>
+      )}
 
-      <div
+      {/* Header matching wa-gateway Inbox */}
+      <header
         style={{
+          height: '64px',
+          flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '10px 16px',
+          gap: '8px',
+          padding: '0 10px',
           backgroundColor: 'var(--bg-header)',
           borderBottom: '1px solid var(--border)',
-          height: '60px',
-          flexShrink: 0,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <button
-            onClick={onBackMobile}
-            aria-label="Kembali ke Daftar Chat"
-            style={{
-              background: 'none',
-              border: 'none',
-              color: 'var(--text-secondary)',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '6px',
-              borderRadius: '50%',
-              marginRight: '-4px',
-            }}
-            className="mobile-back-btn"
-          >
-            <ArrowLeft size={20} />
-          </button>
+        <button
+          type="button"
+          className="icon-btn mobile-only"
+          onClick={onBackMobile}
+          aria-label="Kembali ke daftar chat"
+        >
+          <ArrowLeft size={20} />
+        </button>
 
-          <div
-            style={{
-              width: '40px',
-              height: '40px',
-              borderRadius: '50%',
-              backgroundColor: chat.avatarColor,
-              color: '#FFFFFF',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontWeight: 600,
-              fontSize: '15px',
-              flexShrink: 0,
-            }}
-          >
-            {initials}
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-            <span
-              style={{
-                fontSize: '15px',
-                fontWeight: 600,
-                color: 'var(--text-primary)',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {chat.name}
-            </span>
-            <span
+        <button
+          type="button"
+          onClick={() => setInfoOpen(true)}
+          aria-label="Info obrolan"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '12px',
+            flex: 1,
+            minWidth: 0,
+            padding: '4px 6px',
+            borderRadius: '10px',
+            border: 'none',
+            background: 'transparent',
+            textAlign: 'left',
+            cursor: 'pointer',
+          }}
+        >
+          <ChatAvatar
+            name={displayName}
+            isGroup={group}
+            color={group ? undefined : chat.avatarColor}
+            size={40}
+          />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <p
+                style={{
+                  fontSize: '14.5px',
+                  fontWeight: 600,
+                  color: 'var(--text-primary)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {displayName}
+              </p>
+              {chat.muted && <BellOff size={13} color="var(--text-muted)" />}
+            </div>
+            <p
               style={{
                 fontSize: '12px',
                 color: 'var(--text-muted)',
-                whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
               }}
             >
-              {formatPhoneDisplay(chat.phone)}
-            </span>
+              {subtitle}
+            </p>
           </div>
-        </div>
+        </button>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', color: 'var(--text-secondary)' }}>
-          <a
-            href={`tel:${chat.phone}`}
-            title="Panggil Nomor"
-            style={{ color: 'inherit', display: 'flex', alignItems: 'center' }}
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={() => setInfoOpen(true)}
+          title="Info Obrolan"
+          aria-label="Info Obrolan"
+        >
+          <Info size={19} />
+        </button>
+
+        <div ref={headerMenuRef} style={{ position: 'relative' }}>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setHeaderMenuOpen((v) => !v)}
+            title="Opsi Lainnya"
+            aria-label="Opsi Obrolan"
           >
-            <Phone size={18} />
-          </a>
-        </div>
-      </div>
+            <MoreVertical size={19} />
+          </button>
 
+          {headerMenuOpen && (
+            <div
+              className="animate-in"
+              style={{
+                position: 'absolute',
+                top: '44px',
+                right: 0,
+                width: '210px',
+                backgroundColor: 'var(--bg-sidebar)',
+                border: '1px solid var(--border-strong)',
+                borderRadius: '12px',
+                boxShadow: 'var(--shadow-md)',
+                padding: '6px',
+                zIndex: 60,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '2px',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  onTogglePin(chat.id);
+                  setHeaderMenuOpen(false);
+                }}
+                style={menuItemStyle}
+              >
+                <Pin size={15} /> {chat.pinned ? 'Lepas Sematan' : 'Sematkan Chat'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleMute(chat.id);
+                  setHeaderMenuOpen(false);
+                }}
+                style={menuItemStyle}
+              >
+                {chat.muted ? <Bell size={15} /> : <BellOff size={15} />}
+                {chat.muted ? 'Bunyikan Notifikasi' : 'Bisukan Notifikasi'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleArchive(chat.id);
+                  setHeaderMenuOpen(false);
+                }}
+                style={menuItemStyle}
+              >
+                {chat.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
+                {chat.archived ? 'Keluarkan dari Arsip' : 'Arsipkan Chat'}
+              </button>
+              <div style={{ height: '1px', backgroundColor: 'var(--border)', margin: '4px 0' }} />
+              <button type="button" onClick={handleHeaderClear} style={menuItemStyle}>
+                <Trash2 size={15} color="var(--warning)" /> Bersihkan Pesan
+              </button>
+              <button
+                type="button"
+                onClick={handleHeaderDelete}
+                style={{ ...menuItemStyle, color: 'var(--danger)' }}
+              >
+                <Trash2 size={15} /> Hapus Percakapan
+              </button>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Scrollable Message Viewport */}
       <div
-        ref={messagesContainerRef}
-        onScroll={handleScroll}
-        className="chat-doodle-bg"
+        ref={scrollerRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+          pinnedToBottomRef.current = dist < 80;
+          setShowScrollBottom(dist > 200);
+        }}
         style={{
           flex: 1,
+          minHeight: 0,
           overflowY: 'auto',
-          padding: '16px 20px',
+          backgroundColor: 'var(--bg-chat)',
+          padding: '16px 14px',
         }}
       >
         <div
-          ref={messagesContentRef}
           style={{
+            maxWidth: '880px',
+            margin: '0 auto',
             display: 'flex',
             flexDirection: 'column',
             gap: '4px',
-            minHeight: '100%',
           }}
         >
-          {messages.length === 0 ? (
-          <div
-            style={{
-              margin: 'auto',
-              padding: '8px 16px',
-              borderRadius: '8px',
-              backgroundColor: 'rgba(32, 44, 51, 0.85)',
-              color: 'var(--text-secondary)',
-              fontSize: '12px',
-              textAlign: 'center',
-              maxWidth: '360px',
-              border: '1px solid var(--border)',
-            }}
-          >
-            Pesan ke nomor ini akan dikirim melalui WhatsApp Gateway Anda.
-          </div>
-        ) : (
-          messages.map((msg) => {
-            const isMe = msg.fromMe;
+          {messages.length === 0 && (
+            <div style={{ padding: '44px 16px', textAlign: 'center' }}>
+              <span
+                style={{
+                  display: 'inline-block',
+                  padding: '8px 14px',
+                  borderRadius: '10px',
+                  backgroundColor: 'var(--bg-sidebar)',
+                  border: '1px solid var(--border)',
+                  fontSize: '12.5px',
+                  color: 'var(--text-muted)',
+                  boxShadow: 'var(--shadow-xs)',
+                }}
+              >
+                Belum ada riwayat pesan untuk obrolan ini. Ketik pesan di bawah untuk memulai.
+              </span>
+            </div>
+          )}
 
-            const hasImage = Boolean(msg.media?.image);
-            const hasVideo = Boolean(msg.media?.video);
-            const hasAudio = Boolean(msg.media?.audio);
-            const hasDocument = Boolean(msg.media?.document);
-            const hasAnyMedia = hasImage || hasVideo || hasAudio || hasDocument;
+          {messages.map((m, i) => {
+            const prev = messages[i - 1];
+            const newDay = !prev || dayStart(new Date(prev.timestamp)) !== dayStart(new Date(m.timestamp));
+            const grouped =
+              !newDay &&
+              prev?.fromMe === m.fromMe &&
+              (prev?.senderPhone || prev?.senderName || '') === (m.senderPhone || m.senderName || '');
+            const isSticker = Boolean(m.media?.sticker && !m.revoked);
+            const hasDoc = Boolean(m.media?.document);
+            const hasAudio = Boolean(m.media?.audio);
+            const hasVideo = Boolean(m.media?.video);
+            const hasImage = Boolean(m.media?.image);
 
-            const isSyntheticPlaceholder =
-              msg.text === '[Foto]' ||
-              msg.text === '[Video]' ||
-              msg.text === '[Audio]' ||
-              msg.text === '[Dokumen]' ||
-              msg.text?.startsWith('[Dokumen:') ||
-              msg.text === '[Pesan]';
+            const hideAutoCaption =
+              (hasImage && m.text === '[Foto]') ||
+              (hasVideo && m.text === '[Video]') ||
+              (hasAudio && m.text === '[Audio]') ||
+              (isSticker && m.text === '[Stiker]') ||
+              (hasDoc && m.text.startsWith('[Dokumen:'));
 
-            const shouldShowText = msg.text && (!isSyntheticPlaceholder || !hasAnyMedia);
-            const isMediaOnly = hasAnyMedia && !shouldShowText;
-            const docFilename = hasDocument ? extractFilename(msg.media?.document, msg.text) : '';
-
-            const isRevoked = Boolean(msg.text?.startsWith('🚫'));
+            const docName =
+              m.media?.filename ||
+              (m.media?.document ? extractFilename(m.media.document, m.text) : 'Berkas');
 
             return (
               <div
-                key={msg.id}
-                style={{
-                  display: 'flex',
-                  justifyContent: isMe ? 'flex-end' : 'flex-start',
-                  alignItems: 'center',
-                  marginBottom: '2px',
-                  gap: '6px',
-                  position: 'relative',
-                }}
-                onMouseEnter={(e) => {
-                  const btn = e.currentTarget.querySelector('.msg-delete-trigger') as HTMLElement | null;
-                  if (btn) btn.style.opacity = '1';
-                }}
-                onMouseLeave={(e) => {
-                  const btn = e.currentTarget.querySelector('.msg-delete-trigger') as HTMLElement | null;
-                  if (btn) btn.style.opacity = '0';
-                }}
+                key={m.id}
+                id={`msg-${m.id}`}
+                style={{ paddingTop: !grouped && i > 0 ? '8px' : '0' }}
               >
-                {!isRevoked && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setDeleteTargetMessage(msg);
-                    }}
-                    className="msg-delete-trigger"
-                    title={isMe ? 'Hapus / Tarik Pesan' : 'Hapus pesan untuk saya'}
-                    style={{
-                      opacity: 0,
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--text-muted)',
-                      cursor: 'pointer',
-                      padding: '5px',
-                      borderRadius: '50%',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      transition: 'opacity 0.15s ease, color 0.15s ease, background-color 0.15s ease',
-                      order: isMe ? -1 : 1,
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.color = '#F15C6D';
-                      e.currentTarget.style.backgroundColor = 'rgba(241, 92, 109, 0.15)';
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.color = 'var(--text-muted)';
-                      e.currentTarget.style.backgroundColor = 'transparent';
-                    }}
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                {newDay && (
+                  <div style={{ display: 'flex', justifyContent: 'center', margin: '12px 0' }}>
+                    <span
+                      style={{
+                        padding: '4px 11px',
+                        borderRadius: '8px',
+                        backgroundColor: 'var(--bg-sidebar)',
+                        border: '1px solid var(--border)',
+                        fontSize: '11.5px',
+                        fontWeight: 500,
+                        color: 'var(--text-muted)',
+                        boxShadow: 'var(--shadow-xs)',
+                      }}
+                    >
+                      {dayLabel(m.timestamp)}
+                    </span>
+                  </div>
                 )}
 
                 <div
                   style={{
-                    maxWidth: hasAnyMedia ? 'min(300px, 85%)' : '75%',
-                    backgroundColor: isMe ? 'var(--bg-bubble-out)' : 'var(--bg-bubble-in)',
-                    color: isRevoked ? 'var(--text-muted)' : 'var(--text-primary)',
-                    fontStyle: isRevoked ? 'italic' : 'normal',
-                    borderRadius: isMe ? '8px 8px 0px 8px' : '8px 8px 8px 0px',
-                    padding: hasImage && isMediaOnly ? '3px 3px 3px 3px' : hasAnyMedia && !shouldShowText ? '6px 6px 4px 6px' : '8px 12px 6px 12px',
-                    boxShadow: '0 1px 1px rgba(0, 0, 0, 0.2)',
-                    wordBreak: 'break-word',
-                    position: 'relative',
+                    display: 'flex',
+                    justifyContent: m.fromMe ? 'flex-end' : 'flex-start',
                   }}
                 >
-                  {hasImage && msg.media?.image && (
-                    <div style={{ marginBottom: shouldShowText ? '6px' : '0px' }}>
-                      <MediaImage
-                        src={resolveMediaUrl(msg.media.image, gatewayUrl, apiKey)}
-                        alt="Foto WhatsApp"
-                        onPreview={setPreviewImage}
-                        timestampOverlay={
-                          isMediaOnly ? (
+                  <div className="msg-bubble-wrap" data-msg-menu="true">
+                    {!m.revoked && (
+                      <button
+                        type="button"
+                        className="msg-menu-trigger"
+                        aria-label="Menu pesan"
+                        aria-expanded={activeMsgMenuId === m.id}
+                        onClick={() =>
+                          setActiveMsgMenuId((prevId) => (prevId === m.id ? null : m.id))
+                        }
+                      >
+                        <ChevronDown size={14} />
+                      </button>
+                    )}
+
+                    {activeMsgMenuId === m.id && (
+                      <div
+                        className="animate-in"
+                        style={{
+                          position: 'absolute',
+                          top: '36px',
+                          ...(m.fromMe ? { right: 0 } : { left: 0 }),
+                          width: '196px',
+                          backgroundColor: 'var(--bg-sidebar)',
+                          border: '1px solid var(--border-strong)',
+                          borderRadius: '11px',
+                          boxShadow: 'var(--shadow-md)',
+                          padding: '5px',
+                          zIndex: 55,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '2px',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplyDraft(m);
+                            setActiveMsgMenuId(null);
+                            textareaRef.current?.focus();
+                          }}
+                          style={menuItemStyle}
+                        >
+                          <CornerUpLeft size={14} /> Balas
+                        </button>
+                        {m.text && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyMessage(m)}
+                            style={menuItemStyle}
+                          >
+                            <Copy size={14} /> Salin teks
+                          </button>
+                        )}
+                        <div
+                          style={{ height: '1px', backgroundColor: 'var(--border)', margin: '3px 0' }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(m)}
+                          style={{ ...menuItemStyle, color: 'var(--danger)' }}
+                        >
+                          <Trash2 size={14} />{' '}
+                          {m.fromMe && m.status !== 'failed'
+                            ? 'Tarik untuk semua'
+                            : 'Hapus dari saya'}
+                        </button>
+                      </div>
+                    )}
+
+                    <div
+                      style={
+                        isSticker
+                          ? { padding: '2px' }
+                          : {
+                              borderRadius: '16px',
+                              borderTopRightRadius: m.fromMe ? '5px' : '16px',
+                              borderTopLeftRadius: !m.fromMe ? '5px' : '16px',
+                              padding: '8px 12px',
+                              fontSize: '14px',
+                              boxShadow: 'var(--shadow-xs)',
+                              backgroundColor: m.fromMe
+                                ? 'var(--bg-bubble-out)'
+                                : 'var(--bg-bubble-in)',
+                              border: m.fromMe
+                                ? '1px solid var(--bg-bubble-out-border)'
+                                : '1px solid var(--border)',
+                            }
+                      }
+                    >
+                      {group && !m.fromMe && !grouped && (m.senderName || m.senderPhone) && (
+                        <p
+                          style={{
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            color: 'var(--accent)',
+                            marginBottom: '3px',
+                          }}
+                        >
+                          {m.senderName || m.senderPhone}
+                        </p>
+                      )}
+
+                      {m.revoked ? (
+                        <p style={{ fontSize: '13.5px', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                          Pesan ini telah ditarik / dihapus
+                        </p>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          {m.quoted && (
+                            <button
+                              type="button"
+                              onClick={() => jumpToMessage(m.quoted!.id)}
+                              style={{
+                                display: 'block',
+                                width: '100%',
+                                minWidth: 0,
+                                border: 'none',
+                                borderLeft: '4px solid var(--accent)',
+                                borderRadius: '7px',
+                                backgroundColor: 'var(--bg-muted)',
+                                padding: '6px 9px',
+                                textAlign: 'left',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  display: 'block',
+                                  fontSize: '11.5px',
+                                  fontWeight: 600,
+                                  color: 'var(--accent)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {m.quoted.fromMe ? 'Anda' : m.quoted.sender || 'Kontak'}
+                              </span>
+                              <span
+                                style={{
+                                  display: 'block',
+                                  fontSize: '12px',
+                                  color: 'var(--text-secondary)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {waInline(m.quoted.preview)}
+                              </span>
+                            </button>
+                          )}
+
+                          {isSticker && m.media?.sticker && (
+                            <img
+                              src={resolveMediaUrl(m.media.sticker, settings.gatewayUrl, settings.apiKey)}
+                              alt="Stiker"
+                              loading="lazy"
+                              style={{ width: '128px', height: '128px', objectFit: 'contain' }}
+                            />
+                          )}
+
+                          {hasImage && m.media?.image && (
+                            <MediaImage
+                              src={resolveMediaUrl(m.media.image, settings.gatewayUrl, settings.apiKey)}
+                              onPreview={(src) => setPreviewImage(src)}
+                            />
+                          )}
+
+                          {hasVideo && m.media?.video && (
+                            <video
+                              src={resolveMediaUrl(m.media.video, settings.gatewayUrl, settings.apiKey)}
+                              controls
+                              playsInline
+                              preload="metadata"
+                              style={{
+                                maxWidth: '290px',
+                                width: '100%',
+                                maxHeight: '300px',
+                                borderRadius: '10px',
+                                backgroundColor: '#000',
+                              }}
+                            />
+                          )}
+
+                          {hasAudio && m.media?.audio && (
                             <div
                               style={{
                                 display: 'flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                fontSize: '11px',
-                                color: 'rgba(255, 255, 255, 0.95)',
-                                backgroundColor: 'rgba(11, 15, 18, 0.65)',
-                                backdropFilter: 'blur(4px)',
+                                flexDirection: 'column',
+                                gap: '6px',
+                                padding: '8px 10px',
                                 borderRadius: '10px',
-                                padding: '2px 6px',
-                                boxShadow: '0 1px 3px rgba(0, 0, 0, 0.4)',
+                                backgroundColor: 'var(--bg-muted)',
+                                border: '1px solid var(--border)',
+                                width: '250px',
+                                maxWidth: '100%',
                               }}
                             >
-                              <span>{formatMessageTime(msg.timestamp)}</span>
-                              {isMe && renderStatusIcon(msg.status)}
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  fontSize: '12px',
+                                  fontWeight: 500,
+                                  color: 'var(--accent)',
+                                }}
+                              >
+                                <Music size={14} /> Pesan Suara / Audio
+                              </div>
+                              <audio
+                                src={resolveMediaUrl(
+                                  m.media.audio,
+                                  settings.gatewayUrl,
+                                  settings.apiKey
+                                )}
+                                controls
+                                preload="none"
+                                style={{ width: '100%', height: '36px' }}
+                              />
                             </div>
-                          ) : undefined
-                        }
-                      />
-                    </div>
-                  )}
+                          )}
 
-                  {hasVideo && msg.media?.video && (
-                    <div
-                      style={{
-                        marginBottom: shouldShowText ? '6px' : '3px',
-                        borderRadius: '6px',
-                        overflow: 'hidden',
-                        backgroundColor: '#0B0F12',
-                        width: '280px',
-                        maxWidth: '100%',
-                      }}
-                    >
-                      <video
-                        src={resolveMediaUrl(msg.media.video, gatewayUrl, apiKey)}
-                        controls
-                        playsInline
-                        preload="metadata"
-                        style={{
-                          width: '100%',
-                          maxHeight: '220px',
-                          display: 'block',
-                          borderRadius: '6px',
-                          objectFit: 'cover',
-                        }}
-                      />
-                    </div>
-                  )}
+                          {hasDoc && m.media?.document && (
+                            <a
+                              href={resolveMediaUrl(
+                                m.media.document,
+                                settings.gatewayUrl,
+                                settings.apiKey
+                              )}
+                              download={docName}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '10px',
+                                padding: '9px 11px',
+                                borderRadius: '10px',
+                                backgroundColor: 'var(--bg-muted)',
+                                border: '1px solid var(--border)',
+                                textDecoration: 'none',
+                                color: 'var(--text-primary)',
+                                width: '260px',
+                                maxWidth: '100%',
+                              }}
+                            >
+                              <FileText size={24} color="var(--accent)" style={{ flexShrink: 0 }} />
+                              <span style={{ flex: 1, minWidth: 0 }}>
+                                <span
+                                  style={{
+                                    display: 'block',
+                                    fontSize: '13px',
+                                    fontWeight: 500,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {docName}
+                                </span>
+                                <span style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                                  Unduh berkas
+                                </span>
+                              </span>
+                              <Download size={15} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                            </a>
+                          )}
 
-                  {hasAudio && msg.media?.audio && (
-                    <div
-                      style={{
-                        marginBottom: shouldShowText ? '6px' : '3px',
-                        padding: '8px 10px',
-                        backgroundColor: '#12181D',
-                        border: '1px solid #222D35',
-                        borderRadius: '6px',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '6px',
-                        width: '260px',
-                        maxWidth: '100%',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: '#00A884' }}>
-                        <Music size={15} />
-                        <span style={{ fontWeight: 500 }}>Pesan Suara / Audio</span>
-                      </div>
-                      <audio
-                        src={resolveMediaUrl(msg.media.audio, gatewayUrl, apiKey)}
-                        controls
-                        preload="metadata"
-                        style={{ width: '100%', height: '36px' }}
-                      />
-                    </div>
-                  )}
-
-                  {hasDocument && msg.media?.document && (
-                    <div
-                      style={{
-                        marginBottom: shouldShowText ? '6px' : '3px',
-                        padding: '10px 12px',
-                        backgroundColor: '#12181D',
-                        border: '1px solid #222D35',
-                        borderRadius: '6px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '12px',
-                        width: '260px',
-                        maxWidth: '100%',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                        <div
-                          style={{
-                            width: '36px',
-                            height: '36px',
-                            borderRadius: '8px',
-                            backgroundColor: 'rgba(0, 168, 132, 0.15)',
-                            border: '1px solid rgba(0, 168, 132, 0.25)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            color: '#00A884',
-                            flexShrink: 0,
-                          }}
-                        >
-                          <FileText size={18} />
+                          {!hideAutoCaption && m.text && <WaText text={m.text} />}
                         </div>
-                        <div style={{ minWidth: 0 }}>
-                          <div
-                            style={{
-                              fontSize: '13px',
-                              fontWeight: 500,
-                              color: 'var(--text-primary)',
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              maxWidth: '160px',
-                            }}
-                            title={docFilename}
-                          >
-                            {docFilename}
-                          </div>
-                          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            Dokumen Berkas
-                          </div>
-                        </div>
-                      </div>
-                      <a
-                        href={resolveMediaUrl(msg.media.document, gatewayUrl, apiKey)}
-                        download={docFilename}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      )}
+
+                      <div
                         style={{
-                          width: '32px',
-                          height: '32px',
-                          borderRadius: '50%',
-                          backgroundColor: '#182026',
-                          border: '1px solid #222D35',
+                          marginTop: '3px',
                           display: 'flex',
                           alignItems: 'center',
-                          justifyContent: 'center',
-                          color: '#E6ECEF',
-                          textDecoration: 'none',
-                          flexShrink: 0,
+                          justifyContent: 'flex-end',
+                          gap: '4px',
+                          fontSize: '11px',
+                          color: 'var(--text-muted)',
+                          fontVariantNumeric: 'tabular-nums',
                         }}
-                        title={`Unduh ${docFilename}`}
                       >
-                        <Download size={15} />
-                      </a>
+                        <span>{clockLabel(m.timestamp)}</span>
+                        {m.fromMe && <Ticks status={m.status} />}
+                      </div>
                     </div>
-                  )}
-
-                  {shouldShowText && (
-                    <div
-                      style={{
-                        fontSize: '14px',
-                        lineHeight: '1.45',
-                        whiteSpace: 'pre-wrap',
-                        marginBottom: '2px',
-                        padding: hasAnyMedia ? '4px 4px 2px 4px' : undefined,
-                      }}
-                    >
-                      {msg.text}
-                    </div>
-                  )}
-
-                  {(!isMediaOnly || !hasImage) && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'flex-end',
-                        gap: '4px',
-                        fontSize: '11px',
-                        color: 'var(--text-muted)',
-                        marginTop: '2px',
-                        paddingRight: hasAnyMedia && !shouldShowText ? '4px' : undefined,
-                      }}
-                    >
-                      <span>{formatMessageTime(msg.timestamp)}</span>
-                      {isMe && renderStatusIcon(msg.status)}
-                    </div>
-                  )}
+                  </div>
                 </div>
               </div>
             );
-          })
-        )}
-          <div ref={messagesEndRef} />
+          })}
         </div>
       </div>
 
-      {showScrollBottomBtn && (
+      {/* Floating Scroll to Bottom Button */}
+      {showScrollBottom && (
         <button
-          onClick={smoothScrollToBottom}
-          aria-label="Gulir ke pesan paling bawah"
+          type="button"
+          onClick={() => scrollToBottom(true)}
+          aria-label="Gulir ke pesan terbaru"
           style={{
             position: 'absolute',
-            bottom: '76px',
-            right: '20px',
-            width: '40px',
-            height: '40px',
-            borderRadius: '50%',
-            backgroundColor: '#182229',
-            border: '1px solid #222D35',
-            color: '#00A884',
-            display: 'flex',
+            right: '16px',
+            bottom: '84px',
+            zIndex: 30,
+            width: '44px',
+            height: '44px',
+            borderRadius: '9999px',
+            border: '1px solid var(--border-strong)',
+            backgroundColor: 'var(--bg-sidebar)',
+            color: 'var(--text-primary)',
+            boxShadow: 'var(--shadow-md)',
+            display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
             cursor: 'pointer',
-            boxShadow: '0 2px 8px rgba(0, 0, 0, 0.45)',
-            zIndex: 15,
-            transition: 'background-color 0.15s ease, transform 0.15s ease',
           }}
-          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#202C33')}
-          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#182229')}
-          title="Ke pesan paling bawah"
         >
           <ChevronDown size={20} />
         </button>
       )}
 
-      {sendError && (
-        <div
-          style={{
-            padding: '8px 16px',
-            backgroundColor: 'rgba(241, 92, 109, 0.15)',
-            borderTop: '1px solid rgba(241, 92, 109, 0.3)',
-            color: 'var(--danger)',
-            fontSize: '12px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          <span>{sendError}</span>
-          <button
-            onClick={() => setSendError(null)}
-            style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontWeight: 600 }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
-      <form
-        onSubmit={handleSend}
+      {/* Composer Bar matching wa-gateway */}
+      <div
         style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          padding: '10px 16px calc(10px + env(safe-area-inset-bottom, 0px)) 16px',
+          flexShrink: 0,
           backgroundColor: 'var(--bg-header)',
           borderTop: '1px solid var(--border)',
-          position: 'relative',
         }}
       >
-        <div ref={attachMenuRef} style={{ position: 'relative' }}>
-          <button
-            type="button"
-            onClick={() => setIsAttachMenuOpen(!isAttachMenuOpen)}
-            aria-label="Lampirkan berkas"
-            title="Kirim Foto atau Dokumen"
+        {replyDraft && (
+          <div
             style={{
-              width: '40px',
-              height: '40px',
-              borderRadius: '50%',
-              backgroundColor: isAttachMenuOpen ? '#222D35' : 'transparent',
-              border: 'none',
-              color: isAttachMenuOpen ? '#00A884' : 'var(--text-secondary)',
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              transition: 'background-color 0.15s ease, color 0.15s ease',
+              gap: '10px',
+              padding: '8px 14px',
+              borderBottom: '1px solid var(--border)',
+              backgroundColor: 'var(--bg-muted)',
             }}
           >
-            <Paperclip size={20} />
-          </button>
-
-          {isAttachMenuOpen && (
+            <CornerUpLeft size={16} color="var(--text-muted)" style={{ flexShrink: 0 }} />
             <div
               style={{
-                position: 'absolute',
-                bottom: '52px',
-                left: 0,
-                backgroundColor: '#12181D',
-                border: '1px solid #222D35',
-                borderRadius: '12px',
-                boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
-                padding: '6px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '4px',
-                zIndex: 100,
-                minWidth: '170px',
+                flex: 1,
+                minWidth: 0,
+                borderLeft: '4px solid var(--accent)',
+                paddingLeft: '9px',
               }}
             >
-              <button
-                type="button"
-                onClick={() => {
-                  imageInputRef.current?.click();
-                  setIsAttachMenuOpen(false);
-                }}
+              <p style={{ fontSize: '12px', fontWeight: 600, color: 'var(--accent)' }}>
+                Membalas {replyDraft.fromMe ? 'diri sendiri' : replyDraft.senderName || displayName}
+              </p>
+              <p
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '10px',
-                  padding: '10px 12px',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  borderRadius: '8px',
-                  color: 'var(--text-primary)',
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                  transition: 'background-color 0.15s ease',
+                  fontSize: '12.5px',
+                  color: 'var(--text-secondary)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
                 }}
-                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#182026')}
-                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
               >
-                <div
-                  style={{
-                    width: '28px',
-                    height: '28px',
-                    borderRadius: '50%',
-                    backgroundColor: 'rgba(0, 168, 132, 0.15)',
-                    color: '#00A884',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <ImageIcon size={16} />
-                </div>
-                <span>Foto & Gambar</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  docInputRef.current?.click();
-                  setIsAttachMenuOpen(false);
-                }}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '10px',
-                  padding: '10px 12px',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  borderRadius: '8px',
-                  color: 'var(--text-primary)',
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                  transition: 'background-color 0.15s ease',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#182026')}
-                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-              >
-                <div
-                  style={{
-                    width: '28px',
-                    height: '28px',
-                    borderRadius: '50%',
-                    backgroundColor: 'rgba(59, 130, 246, 0.15)',
-                    color: '#3B82F6',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <FileText size={16} />
-                </div>
-                <span>Dokumen Berkas</span>
-              </button>
+                {waInline(previewLabel(replyDraft))}
+              </p>
             </div>
-          )}
-        </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setReplyDraft(null)}
+              aria-label="Batal balas"
+            >
+              <X size={17} />
+            </button>
+          </div>
+        )}
 
-        <div style={{ flex: 1, position: 'relative' }}>
-          <input
-            ref={inputRef}
-            type="text"
-            placeholder="Ketik pesan (atau paste gambar Ctrl+V)..."
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
-            disabled={isSending}
+        {attachment && (
+          <div
             style={{
-              width: '100%',
-              padding: '11px 16px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '12px',
+              padding: '10px 14px',
+              borderBottom: '1px solid var(--border)',
+              backgroundColor: 'var(--bg-muted)',
+            }}
+          >
+            {attachment.kind === 'image' && attachment.previewUrl ? (
+              <img
+                src={attachment.previewUrl}
+                alt=""
+                style={{ width: '52px', height: '52px', borderRadius: '8px', objectFit: 'cover' }}
+              />
+            ) : (
+              <span
+                style={{
+                  width: '52px',
+                  height: '52px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border)',
+                  backgroundColor: 'var(--bg-sidebar)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                {attachment.kind === 'video' ? (
+                  <VideoIcon size={22} color="var(--accent)" />
+                ) : (
+                  <FileText size={22} color="var(--accent)" />
+                )}
+              </span>
+            )}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <p
+                style={{
+                  fontSize: '13.5px',
+                  fontWeight: 500,
+                  color: 'var(--text-primary)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {attachment.filename}
+              </p>
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                {attachment.kind === 'image'
+                  ? 'Foto'
+                  : attachment.kind === 'video'
+                    ? 'Video'
+                    : 'Dokumen'}{' '}
+                · {formatSize(attachment.size)}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setAttachment(null)}
+              aria-label="Hapus lampiran"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        )}
+
+        <form
+          onSubmit={handleSubmit}
+          style={{
+            display: 'flex',
+            alignItems: 'flex-end',
+            gap: '8px',
+            padding: '10px 12px',
+            paddingBottom: 'max(10px, env(safe-area-inset-bottom))',
+          }}
+        >
+          <input
+            ref={filePickerRef}
+            type="file"
+            hidden
+            accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.rar"
+            onChange={(e) => {
+              attachFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => filePickerRef.current?.click()}
+            title="Lampirkan foto, video, atau dokumen"
+            aria-label="Lampirkan berkas"
+          >
+            <Paperclip size={19} />
+          </button>
+
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleSubmit();
+              }
+              if (e.key === 'Escape') {
+                if (replyDraft) setReplyDraft(null);
+                else if (attachment) setAttachment(null);
+              }
+            }}
+            onPaste={(e) => {
+              const pastedFile = e.clipboardData.files?.[0];
+              if (pastedFile) {
+                e.preventDefault();
+                attachFile(pastedFile);
+              }
+            }}
+            placeholder={attachment ? 'Tambahkan keterangan (opsional)…' : 'Ketik pesan…'}
+            aria-label={attachment ? 'Keterangan lampiran' : 'Pesan'}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              minHeight: '42px',
+              maxHeight: '144px',
+              padding: '10px 13px',
+              borderRadius: '11px',
+              border: '1px solid var(--border-strong)',
               backgroundColor: 'var(--bg-input)',
-              border: 'none',
-              borderRadius: '8px',
               color: 'var(--text-primary)',
-              fontSize: '15px',
+              fontSize: '14px',
+              lineHeight: 1.4,
+              resize: 'none',
               outline: 'none',
             }}
           />
-        </div>
 
-        <button
-          type="submit"
-          aria-label="Kirim Pesan"
-          disabled={!inputText.trim() || isSending}
-          style={{
-            minWidth: '44px',
-            minHeight: '44px',
-            width: '44px',
-            height: '44px',
-            borderRadius: '50%',
-            backgroundColor: inputText.trim() && !isSending ? 'var(--accent)' : 'transparent',
-            border: 'none',
-            color: inputText.trim() && !isSending ? '#fff' : 'var(--text-muted)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: inputText.trim() && !isSending ? 'pointer' : 'default',
-            transition: 'background-color 0.2s ease, opacity 0.1s ease',
-            flexShrink: 0,
-          }}
-        >
-          <Send size={18} />
-        </button>
-      </form>
+          <button
+            type="submit"
+            disabled={(!text.trim() && !attachment) || isSending}
+            aria-label="Kirim pesan"
+            style={{
+              width: '44px',
+              height: '44px',
+              borderRadius: '11px',
+              border: 'none',
+              backgroundColor:
+                (!text.trim() && !attachment) || isSending ? 'var(--bg-muted)' : 'var(--accent)',
+              color:
+                (!text.trim() && !attachment) || isSending ? 'var(--text-muted)' : '#ffffff',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: (!text.trim() && !attachment) || isSending ? 'not-allowed' : 'pointer',
+              flexShrink: 0,
+              transition: 'background-color 0.15s ease',
+            }}
+          >
+            {isSending ? (
+              <Loader2 size={18} className="spin-animate" />
+            ) : (
+              <SendHorizontal size={18} />
+            )}
+          </button>
+        </form>
+      </div>
 
+      {/* Info Drawer (matching wa-gateway Sheet) */}
+      <ChatInfoDrawer
+        open={infoOpen}
+        onClose={() => setInfoOpen(false)}
+        chat={chat}
+        messages={messages}
+        settings={settings}
+        onTogglePin={onTogglePin}
+        onToggleMute={onToggleMute}
+        onToggleArchive={onToggleArchive}
+        onClearChat={onClearChat}
+        onDeleteChat={onDeleteChat}
+        onOpenDirectChat={onOpenDirectChat}
+        onPreviewImage={(src) => setPreviewImage(src)}
+      />
+
+      {/* Fullscreen Image Lightbox */}
       {previewImage && (
         <div
+          role="dialog"
+          aria-modal="true"
           onClick={() => setPreviewImage(null)}
           style={{
             position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
+            inset: 0,
+            zIndex: 100,
             backgroundColor: 'rgba(0, 0, 0, 0.88)',
-            backdropFilter: 'blur(6px)',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 99999,
-            padding: '20px',
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              position: 'relative',
-              maxWidth: '92vw',
-              maxHeight: '90vh',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
-                gap: '12px',
-                width: '100%',
-                marginBottom: '10px',
-              }}
-            >
-              <a
-                href={previewImage}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '6px 12px',
-                  backgroundColor: '#182026',
-                  color: '#E6ECEF',
-                  border: '1px solid #222D35',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                  textDecoration: 'none',
-                }}
-              >
-                <ExternalLink size={14} /> Buka Tab Baru
-              </a>
-              <a
-                href={previewImage}
-                download
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '6px 12px',
-                  backgroundColor: '#00A884',
-                  color: '#FFFFFF',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                  fontWeight: 500,
-                  textDecoration: 'none',
-                }}
-              >
-                <Download size={14} /> Unduh
-              </a>
-              <button
-                onClick={() => setPreviewImage(null)}
-                style={{
-                  width: '32px',
-                  height: '32px',
-                  borderRadius: '50%',
-                  backgroundColor: '#182026',
-                  border: '1px solid #222D35',
-                  color: '#E6ECEF',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                }}
-                title="Tutup"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <img
-              src={previewImage}
-              alt="Preview Foto WhatsApp"
-              style={{
-                maxWidth: '100%',
-                maxHeight: '80vh',
-                objectFit: 'contain',
-                borderRadius: '8px',
-                boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {pendingMedia && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.85)',
-            backdropFilter: 'blur(5px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 99998,
             padding: '16px',
           }}
         >
           <div
             style={{
-              backgroundColor: '#12181D',
-              border: '1px solid #222D35',
-              borderRadius: '14px',
-              maxWidth: '480px',
-              width: '100%',
-              overflow: 'hidden',
-              boxShadow: '0 12px 36px rgba(0,0,0,0.6)',
+              position: 'absolute',
+              top: '14px',
+              right: '14px',
               display: 'flex',
-              flexDirection: 'column',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '14px 18px',
-                borderBottom: '1px solid #222D35',
-              }}
-            >
-              <span style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                {pendingMedia.type === 'image' ? 'Kirim Gambar' : 'Kirim Dokumen'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setPendingMedia(null)}
-                disabled={isUploadingMedia}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: 'var(--text-muted)',
-                  cursor: 'pointer',
-                }}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div
-              style={{
-                padding: '16px 20px',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: '14px',
-                backgroundColor: '#0B0F12',
-                maxHeight: '55vh',
-                overflowY: 'auto',
-              }}
-            >
-              {pendingMedia.type === 'image' ? (
-                <div style={{ borderRadius: '8px', overflow: 'hidden', maxWidth: '100%', maxHeight: '40vh' }}>
-                  <img
-                    src={pendingMedia.dataUrl}
-                    alt="Preview Unggahan"
-                    style={{
-                      maxWidth: '100%',
-                      maxHeight: '40vh',
-                      objectFit: 'contain',
-                      display: 'block',
-                      borderRadius: '8px',
-                    }}
-                  />
-                </div>
-              ) : (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '14px',
-                    padding: '16px 20px',
-                    backgroundColor: '#182026',
-                    border: '1px solid #222D35',
-                    borderRadius: '10px',
-                    width: '100%',
-                  }}
-                >
-                  <div
-                    style={{
-                      width: '44px',
-                      height: '44px',
-                      borderRadius: '10px',
-                      backgroundColor: 'rgba(59, 130, 246, 0.15)',
-                      color: '#3B82F6',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <FileText size={22} />
-                  </div>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div
-                      style={{
-                        fontSize: '14px',
-                        fontWeight: 600,
-                        color: 'var(--text-primary)',
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                      title={pendingMedia.filename}
-                    >
-                      {pendingMedia.filename}
-                    </div>
-                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                      {pendingMedia.sizeFormatted}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <form onSubmit={handleSendPendingMedia} style={{ padding: '14px 18px', backgroundColor: '#12181D' }}>
-              <div style={{ marginBottom: '14px' }}>
-                <input
-                  type="text"
-                  placeholder="Tambah keterangan (opsional)..."
-                  value={mediaCaption}
-                  onChange={(e) => setMediaCaption(e.target.value)}
-                  disabled={isUploadingMedia}
-                  autoFocus
-                  style={{
-                    width: '100%',
-                    padding: '10px 14px',
-                    backgroundColor: '#182026',
-                    border: '1px solid #222D35',
-                    borderRadius: '8px',
-                    color: 'var(--text-primary)',
-                    fontSize: '14px',
-                    outline: 'none',
-                  }}
-                />
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '10px' }}>
-                <button
-                  type="button"
-                  onClick={() => setPendingMedia(null)}
-                  disabled={isUploadingMedia}
-                  style={{
-                    padding: '8px 16px',
-                    backgroundColor: 'transparent',
-                    border: '1px solid #222D35',
-                    borderRadius: '8px',
-                    color: 'var(--text-secondary)',
-                    fontSize: '13px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Batal
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={isUploadingMedia}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '8px 20px',
-                    backgroundColor: '#00A884',
-                    border: 'none',
-                    borderRadius: '8px',
-                    color: '#FFFFFF',
-                    fontSize: '13px',
-                    fontWeight: 600,
-                    cursor: isUploadingMedia ? 'not-allowed' : 'pointer',
-                    opacity: isUploadingMedia ? 0.7 : 1,
-                  }}
-                >
-                  {isUploadingMedia ? (
-                    <>
-                      <Loader2 size={15} className="spin-animate" />
-                      <span>Mengirim...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send size={15} />
-                      <span>Kirim</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-      {deleteTargetMessage && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.72)',
-            backdropFilter: 'blur(3px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '16px',
-          }}
-          onClick={() => !isDeleting && setDeleteTargetMessage(null)}
-        >
-          <div
-            style={{
-              width: '100%',
-              maxWidth: '380px',
-              backgroundColor: '#182229',
-              borderRadius: '12px',
-              border: '1px solid #222D35',
-              boxShadow: '0 8px 32px rgba(0, 0, 0, 0.6)',
-              padding: '22px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '16px',
+              gap: '8px',
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <div
-                style={{
-                  width: '38px',
-                  height: '38px',
-                  borderRadius: '50%',
-                  backgroundColor: 'rgba(241, 92, 109, 0.15)',
-                  border: '1px solid rgba(241, 92, 109, 0.25)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#F15C6D',
-                  flexShrink: 0,
-                }}
-              >
-                <Trash2 size={18} />
-              </div>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600, color: '#E6ECEF' }}>
-                  Hapus Pesan?
-                </h3>
-                <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: 'var(--text-muted)', lineHeight: '1.4' }}>
-                  {deleteTargetMessage.fromMe
-                    ? 'Anda dapat menarik pesan untuk semua orang di WhatsApp atau menghapusnya dari tampilan Anda.'
-                    : 'Pesan ini akan dihapus dari riwayat tampilan chat Anda.'}
-                </p>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' }}>
-              {deleteTargetMessage.fromMe && (
-                <button
-                  disabled={isDeleting}
-                  onClick={async () => {
-                    setIsDeleting(true);
-                    const res = await onDeleteMessage?.(deleteTargetMessage.id, 'forEveryone');
-                    setIsDeleting(false);
-                    if (res?.success) {
-                      setDeleteTargetMessage(null);
-                    } else if (res?.error) {
-                      setSendError(res.error);
-                      setDeleteTargetMessage(null);
-                    }
-                  }}
-                  style={{
-                    padding: '10px 16px',
-                    backgroundColor: '#F15C6D',
-                    color: '#FFFFFF',
-                    border: 'none',
-                    borderRadius: '8px',
-                    fontSize: '13px',
-                    fontWeight: 600,
-                    cursor: isDeleting ? 'not-allowed' : 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '8px',
-                  }}
-                >
-                  {isDeleting ? <Loader2 size={15} className="spin-animate" /> : null}
-                  <span>Hapus untuk semua orang (Tarik Pesan)</span>
-                </button>
-              )}
-
-              <button
-                disabled={isDeleting}
-                onClick={async () => {
-                  setIsDeleting(true);
-                  await onDeleteMessage?.(deleteTargetMessage.id, 'forMe');
-                  setIsDeleting(false);
-                  setDeleteTargetMessage(null);
-                }}
-                style={{
-                  padding: '10px 16px',
-                  backgroundColor: '#202C33',
-                  color: '#E6ECEF',
-                  border: '1px solid #222D35',
-                  borderRadius: '8px',
-                  fontSize: '13px',
-                  fontWeight: 500,
-                  cursor: isDeleting ? 'not-allowed' : 'pointer',
-                }}
-              >
-                Hapus untuk saya
-              </button>
-
-              <button
-                disabled={isDeleting}
-                onClick={() => setDeleteTargetMessage(null)}
-                style={{
-                  padding: '10px 16px',
-                  backgroundColor: 'transparent',
-                  color: 'var(--text-muted)',
-                  border: 'none',
-                  borderRadius: '8px',
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                }}
-              >
-                Batal
-              </button>
-            </div>
+            <a
+              href={previewImage}
+              download="affichat-media.jpg"
+              style={{
+                width: '44px',
+                height: '44px',
+                borderRadius: '10px',
+                backgroundColor: 'rgba(255, 255, 255, 0.14)',
+                color: '#ffffff',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              aria-label="Unduh gambar"
+            >
+              <Download size={20} />
+            </a>
+            <button
+              type="button"
+              onClick={() => setPreviewImage(null)}
+              aria-label="Tutup pratinjau"
+              style={{
+                width: '44px',
+                height: '44px',
+                borderRadius: '10px',
+                border: 'none',
+                backgroundColor: 'rgba(255, 255, 255, 0.14)',
+                color: '#ffffff',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <X size={20} />
+            </button>
           </div>
+          <img
+            src={previewImage}
+            alt="Pratinjau Media"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              maxWidth: '94vw',
+              maxHeight: '84dvh',
+              borderRadius: '10px',
+              objectFit: 'contain',
+            }}
+          />
         </div>
       )}
     </div>
   );
+};
+
+const menuItemStyle: React.CSSProperties = {
+  width: '100%',
+  minHeight: '38px',
+  padding: '0 10px',
+  borderRadius: '8px',
+  border: 'none',
+  background: 'transparent',
+  color: 'var(--text-primary)',
+  fontSize: '13px',
+  fontWeight: 500,
+  textAlign: 'left',
+  cursor: 'pointer',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '9px',
 };

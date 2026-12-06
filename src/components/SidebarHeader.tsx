@@ -1,26 +1,40 @@
 import React from 'react';
-import { MessageSquarePlus, Settings, Lock } from 'lucide-react';
+import { Settings, Lock, Sun, Moon } from 'lucide-react';
 import type { WebhookStatus } from '../services/webhookReceiver';
 import logoImg from '../assets/logo-nobg.png';
 
 interface SidebarHeaderProps {
-  onOpenNewChat: () => void;
   onOpenSettings: () => void;
   webhookStatus: WebhookStatus;
   sessionId: string;
   hasPin?: boolean;
   onLockNow?: () => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
 }
 
 export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
-  onOpenNewChat,
   onOpenSettings,
   webhookStatus,
   sessionId,
   hasPin,
   onLockNow,
+  theme,
+  onToggleTheme,
 }) => {
-  const isOnline = webhookStatus === 'connected';
+  const statusColor =
+    webhookStatus === 'connected'
+      ? 'var(--accent)'
+      : webhookStatus === 'connecting'
+        ? 'var(--warning)'
+        : 'var(--danger)';
+
+  const statusLabel =
+    webhookStatus === 'connected'
+      ? 'Live'
+      : webhookStatus === 'connecting'
+        ? 'Menghubungkan…'
+        : 'Offline';
 
   return (
     <div
@@ -28,145 +42,122 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '0 16px',
+        gap: '8px',
+        padding: '0 12px',
         backgroundColor: 'var(--bg-header)',
-        height: '60px',
+        height: '64px',
         borderBottom: '1px solid var(--border)',
-        boxSizing: 'border-box',
+        flexShrink: 0,
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+      {/* Left: Brand & Session Pill matching wa-gateway Inbox top session selector */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
         <img
           src={logoImg}
           alt="AffiChat"
           style={{
-            width: '32px',
-            height: '32px',
+            width: '30px',
+            height: '30px',
             objectFit: 'contain',
             flexShrink: 0,
           }}
         />
-
-        <div style={{ display: 'flex', flexDirection: 'column' }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span
               style={{
-                fontSize: '16px',
+                fontSize: '15px',
                 fontWeight: 600,
                 color: 'var(--text-primary)',
-                letterSpacing: '-0.2px',
+                letterSpacing: '-0.01em',
               }}
             >
-              AffiChat
+              Inbox
             </span>
-            {!isOnline && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title={`Sesi aktif: ${sessionId || 'default'} (${statusLabel})`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                minWidth: 0,
+                maxWidth: '165px',
+                padding: '3px 9px',
+                borderRadius: '9999px',
+                border: '1px solid var(--border)',
+                backgroundColor: 'var(--bg-muted)',
+                fontSize: '12px',
+                color: 'var(--text-secondary)',
+                cursor: 'pointer',
+              }}
+            >
               <span
                 style={{
-                  fontSize: '11px',
-                  color: 'var(--text-muted)',
-                  backgroundColor: 'rgba(255, 255, 255, 0.05)',
-                  padding: '1px 6px',
-                  borderRadius: '4px',
+                  width: '7px',
+                  height: '7px',
+                  borderRadius: '9999px',
+                  backgroundColor: statusColor,
+                  flexShrink: 0,
+                }}
+              />
+              <span
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  fontWeight: 500,
                 }}
               >
-                Offline
+                {sessionId || 'default'}
               </span>
-            )}
+            </button>
           </div>
-          <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-            {sessionId || 'default'}
-          </span>
+          <p
+            style={{
+              fontSize: '11.5px',
+              color: 'var(--text-muted)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Webhook: {statusLabel}
+          </p>
         </div>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-        {hasPin && (
+      {/* Right actions */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
+          aria-label="Ubah tema"
+        >
+          {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+        </button>
+        {hasPin && onLockNow && (
           <button
+            type="button"
+            className="icon-btn"
             onClick={onLockNow}
-            title="Kunci Layar Sekarang (Amankan Chat)"
-            aria-label="Kunci Layar Sekarang"
-            style={{
-              background: 'none',
-              border: 'none',
-              color: 'var(--text-secondary)',
-              cursor: 'pointer',
-              width: '40px',
-              height: '40px',
-              borderRadius: '50%',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              transition: 'background-color 0.15s ease, color 0.15s ease',
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.08)';
-              e.currentTarget.style.color = '#00A884';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'transparent';
-              e.currentTarget.style.color = 'var(--text-secondary)';
-            }}
+            title="Kunci Layar Sekarang"
+            aria-label="Kunci Layar"
           >
-            <Lock size={19} />
+            <Lock size={18} />
           </button>
         )}
-
         <button
-          onClick={onOpenNewChat}
-          title="Mulai Chat Baru"
-          aria-label="Mulai Chat Baru"
-          style={{
-            background: 'none',
-            border: 'none',
-            color: 'var(--text-secondary)',
-            cursor: 'pointer',
-            width: '40px',
-            height: '40px',
-            borderRadius: '50%',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            transition: 'background-color 0.15s ease, color 0.15s ease',
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.08)';
-            e.currentTarget.style.color = 'var(--text-primary)';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.backgroundColor = 'transparent';
-            e.currentTarget.style.color = 'var(--text-secondary)';
-          }}
-        >
-          <MessageSquarePlus size={20} />
-        </button>
-
-        <button
+          type="button"
+          className="icon-btn"
           onClick={onOpenSettings}
-          title="Pengaturan"
+          title="Pengaturan Gateway & Webhook"
           aria-label="Pengaturan"
-          style={{
-            background: 'none',
-            border: 'none',
-            color: 'var(--text-secondary)',
-            cursor: 'pointer',
-            width: '40px',
-            height: '40px',
-            borderRadius: '50%',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            transition: 'background-color 0.15s ease, color 0.15s ease',
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.08)';
-            e.currentTarget.style.color = 'var(--text-primary)';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.backgroundColor = 'transparent';
-            e.currentTarget.style.color = 'var(--text-secondary)';
-          }}
         >
-          <Settings size={20} />
+          <Settings size={18} />
         </button>
       </div>
     </div>

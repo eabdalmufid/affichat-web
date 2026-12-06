@@ -12,6 +12,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sessionId: 'default',
   smeeChannel: '',
   enableSound: true,
+  theme: 'light',
   pinHash: null,
   autoLockMinutes: 5,
 };
@@ -34,10 +35,18 @@ export function saveSettings(settings: AppSettings): void {
   }
 }
 
+export function sortChats(chats: Chat[]): Chat[] {
+  return [...chats].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    if (pinDiff !== 0) return pinDiff;
+    return (b.lastTimestamp || 0) - (a.lastTimestamp || 0);
+  });
+}
+
 export function loadChats(): Chat[] {
   try {
     const raw = localStorage.getItem(CHATS_KEY);
-    return raw ? JSON.parse(raw) : [];
+    return raw ? sortChats(JSON.parse(raw)) : [];
   } catch {
     return [];
   }
